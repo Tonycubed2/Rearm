@@ -1,0 +1,582 @@
+// Rearm - hold the Ready Weapon key (R) to get your weapons back.
+//
+// Every time you equip a weapon, shield, ammo or a spell in a hand, Rearm remembers that loadout (kept in the save, in
+// the SKSE co-save). When you lose it - disarmed, knocked down, a mod unequipped it - hold the Ready Weapon key for 4
+// seconds (Rearm.ini: fHoldSeconds): the remembered loadout is equipped again and drawn. A tap of the key still draws
+// and sheathes as always; only a long hold rearms.
+//  - The very item when you have it (the copy with the same enchantment and tempering first).
+//  - A disarmed weapon lying on the ground near you (within 25 m, yours or nobody's) is picked up first.
+//  - Gone (dropped far away, sold, broken by a mod): the most powerful item of the same kind you carry instead: a weapon
+//    of the same type (sword, greatsword, bow, ...) with the highest damage, your best shield, the strongest arrows or
+//    bolts. A spell you still know is equipped again.
+#include "PCH.h"
+
+#include <SimpleIni.h>
+
+#undef GetObject  // windows.h maps it to GetObjectW
+
+SKSEPluginInfo(
+	.Version = REL::Version{ 1, 0, 0, 0 },
+	.Name = "Rearm"sv,
+	.Author = "tonycubed2"sv,
+	.StructCompatibility = SKSE::StructCompatibility::Independent,
+	.RuntimeCompatibility = SKSE::VersionIndependence::AddressLibrary)
+
+namespace
+{
+	// ---------------------------------------------------------------- settings (Data\SKSE\Plugins\Rearm.ini)
+	struct Settings
+	{
+		float holdSeconds = 4.0f;
+		float pickUpRange = 1750.0f;  // game units (25 m); 0 = never pick up
+		bool  notify = true;
+		bool  drawAfter = true;
+	} g_set;
+
+	void LoadSettings()
+	{
+		CSimpleIniA ini;
+		ini.SetUnicode();
+		if (ini.LoadFile(L"Data\\SKSE\\Plugins\\Rearm.ini") < 0) {
+			logger::info("Rearm.ini not found: defaults (hold {} s)", g_set.holdSeconds);
+			return;
+		}
+		g_set.holdSeconds = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fHoldSeconds", 4.0)), 0.5f, 30.0f);
+		g_set.pickUpRange = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fPickUpRange", 1750.0)), 0.0f, 10000.0f);
+		g_set.notify = ini.GetBoolValue("General", "bNotify", true);
+		g_set.drawAfter = ini.GetBoolValue("General", "bDrawAfter", true);
+		logger::info("settings: hold {} s, pick-up range {}, notifications {}, draw after {}", g_set.holdSeconds, g_set.pickUpRange,
+			g_set.notify, g_set.drawAfter);
+	}
+
+	// ---------------------------------------------------------------- the remembered loadout
+	struct Hand
+	{
+		RE::FormID      form = 0;  // weapon, shield (ARMO), spell, or 0 for empty
+		RE::FormID      enchant = 0;  // the item's own enchantment (player-enchanted), 0 if none
+		float           health = 1.0f;  // tempering (ExtraHealth), 1 if none
+	};
+	struct Loadout
+	{
+		Hand       right, left;
+		RE::FormID ammo = 0;
+		bool       any() const { return right.form || left.form || ammo; }
+	};
+
+	std::mutex                            g_lock;
+	Loadout                               g_loadout;
+	std::chrono::steady_clock::time_point g_quietUntil{};  // our own equips are not remembered as the player's choice
+	bool                                  g_snapshotQueued = false;
+
+	std::string NameOf(const RE::TESForm* f)
+	{
+		if (!f) {
+			return "nothing";
+		}
+		const char* n = f->GetName();
+		return n && *n ? n : std::format("{:08X}", f->GetFormID());
+	}
+
+	Hand ReadHand(RE::PlayerCharacter* p, bool a_left)
+	{
+		Hand h;
+		auto* form = p->GetEquippedObject(a_left);
+		if (!form) {
+			return h;
+		}
+		h.form = form->GetFormID();
+		if (auto* entry = a_left ? p->GetEquippedEntryData(true) : p->GetEquippedEntryData(false)) {
+			if (entry->extraLists) {
+				for (auto* xl : *entry->extraLists) {
+					if (!xl || !(xl->HasType(RE::ExtraDataType::kWorn) || xl->HasType(RE::ExtraDataType::kWornLeft))) {
+						continue;
+					}
+					if (auto* e = xl->GetByType<RE::ExtraEnchantment>(); e && e->enchantment) {
+						h.enchant = e->enchantment->GetFormID();
+					}
+					if (auto* hp = xl->GetByType<RE::ExtraHealth>()) {
+						h.health = hp->health;
+					}
+					break;
+				}
+			}
+		}
+		return h;
+	}
+
+	void Snapshot()
+	{
+		auto* p = RE::PlayerCharacter::GetSingleton();
+		if (!p) {
+			return;
+		}
+		Loadout l;
+		l.right = ReadHand(p, false);
+		l.left = ReadHand(p, true);
+		if (auto* a = p->GetCurrentAmmo()) {
+			l.ammo = a->GetFormID();
+		}
+		if (!l.right.form && !l.left.form) {
+			return;  // empty hands (disarmed, or sheathed by unequipping): keep what was there
+		}
+		std::scoped_lock lk(g_lock);
+		if (l.ammo == 0) {
+			l.ammo = g_loadout.ammo;  // a bow drawn later finds the last arrows again
+		}
+		const bool changed = l.right.form != g_loadout.right.form || l.left.form != g_loadout.left.form || l.ammo != g_loadout.ammo;
+		g_loadout = l;
+		if (changed) {
+			logger::info("remembered: right {}, left {}, ammo {}", NameOf(RE::TESForm::LookupByID(l.right.form)),
+				NameOf(RE::TESForm::LookupByID(l.left.form)), NameOf(RE::TESForm::LookupByID(l.ammo)));
+		}
+	}
+
+	void QueueSnapshot()
+	{
+		{
+			std::scoped_lock lk(g_lock);
+			if (g_snapshotQueued) {
+				return;
+			}
+			g_snapshotQueued = true;
+		}
+		// the equipped state settles after the event: read it a moment later on the main thread
+		std::thread([] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			SKSE::GetTaskInterface()->AddTask([] {
+				{
+					std::scoped_lock lk(g_lock);
+					g_snapshotQueued = false;
+					if (std::chrono::steady_clock::now() < g_quietUntil) {
+						return;
+					}
+				}
+				Snapshot();
+			});
+		}).detach();
+	}
+
+	// ---------------------------------------------------------------- finding the items
+	RE::InventoryEntryData* Entry(RE::TESObjectREFR::InventoryItemMap& a_inv, RE::TESBoundObject* a_obj, std::int32_t* a_count = nullptr)
+	{
+		if (auto it = a_inv.find(a_obj); it != a_inv.end() && it->second.first > 0) {
+			if (a_count) {
+				*a_count = it->second.first;
+			}
+			return it->second.second.get();
+		}
+		return nullptr;
+	}
+
+	// the extra data list of the copy that matches the remembered one best (same enchantment, then same tempering)
+	RE::ExtraDataList* BestCopy(RE::InventoryEntryData* a_entry, const Hand& a_hand)
+	{
+		if (!a_entry || !a_entry->extraLists) {
+			return nullptr;
+		}
+		RE::ExtraDataList* best = nullptr;
+		int                bestScore = -1;
+		for (auto* xl : *a_entry->extraLists) {
+			if (!xl) {
+				continue;
+			}
+			int score = 0;
+			auto* e = xl->GetByType<RE::ExtraEnchantment>();
+			if ((e && e->enchantment ? e->enchantment->GetFormID() : 0) == a_hand.enchant) {
+				score += 2;
+			}
+			auto* hp = xl->GetByType<RE::ExtraHealth>();
+			if (std::abs((hp ? hp->health : 1.0f) - a_hand.health) < 0.001f) {
+				score += 1;
+			}
+			if (score > bestScore) {
+				bestScore = score;
+				best = xl;
+			}
+		}
+		return best;
+	}
+
+	bool IsShield(const RE::TESForm* f)
+	{
+		auto* a = f ? f->As<RE::TESObjectARMO>() : nullptr;
+		return a && a->IsShield();
+	}
+
+	// the most powerful item of the same kind in the inventory
+	RE::TESBoundObject* Replacement(RE::TESObjectREFR::InventoryItemMap& a_inv, const RE::TESForm* a_lost, RE::TESBoundObject* a_notThis = nullptr)
+	{
+		RE::TESBoundObject* best = nullptr;
+		float               bestValue = -1.0f;
+		if (auto* w = a_lost ? a_lost->As<RE::TESObjectWEAP>() : nullptr) {
+			const auto type = w->GetWeaponType();
+			for (auto& [obj, data] : a_inv) {
+				auto* cand = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+				if (!cand || data.first <= 0 || cand == a_notThis || cand->GetWeaponType() != type || !cand->GetPlayable()) {
+					continue;
+				}
+				const float v = static_cast<float>(cand->GetAttackDamage());
+				if (v > bestValue) {
+					bestValue = v;
+					best = cand;
+				}
+			}
+		} else if (IsShield(a_lost)) {
+			for (auto& [obj, data] : a_inv) {
+				auto* cand = obj ? obj->As<RE::TESObjectARMO>() : nullptr;
+				if (!cand || data.first <= 0 || cand == a_notThis || !cand->IsShield() || !cand->GetPlayable()) {
+					continue;
+				}
+				const float v = cand->GetArmorRating();
+				if (v > bestValue) {
+					bestValue = v;
+					best = cand;
+				}
+			}
+		} else if (auto* am = a_lost ? a_lost->As<RE::TESAmmo>() : nullptr) {
+			const bool bolt = const_cast<RE::TESAmmo*>(am)->IsBolt();
+			for (auto& [obj, data] : a_inv) {
+				auto* cand = obj ? obj->As<RE::TESAmmo>() : nullptr;
+				if (!cand || data.first <= 0 || !cand->GetPlayable()) {
+					continue;
+				}
+				if (bolt != cand->IsBolt()) {
+					continue;
+				}
+				const float v = static_cast<float>(cand->GetRuntimeData().data.damage);
+				if (v > bestValue) {
+					bestValue = v;
+					best = cand;
+				}
+			}
+		}
+		return best;
+	}
+
+	// a disarmed item lying near the player: picked up
+	bool PickUpNearby(RE::PlayerCharacter* p, RE::TESBoundObject* a_obj)
+	{
+		if (!a_obj || g_set.pickUpRange <= 0.0f) {
+			return false;
+		}
+		RE::TESObjectREFR* found = nullptr;
+		float              bestDist = g_set.pickUpRange;
+		if (auto* tes = RE::TES::GetSingleton()) {
+			tes->ForEachReferenceInRange(p, g_set.pickUpRange, [&](RE::TESObjectREFR* r) {
+				if (!r || r->GetBaseObject() != a_obj || r->IsDisabled() || r->IsDeleted() || r->IsMarkedForDeletion()) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				auto* owner = r->GetOwner();
+				if (owner && owner != p->GetActorBase() && owner != p) {
+					return RE::BSContainer::ForEachResult::kContinue;  // someone else's: no stealing
+				}
+				const float d = r->GetPosition().GetDistance(p->GetPosition());
+				if (d < bestDist) {
+					bestDist = d;
+					found = r;
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		if (!found) {
+			return false;
+		}
+		logger::info("picked up {} from the ground ({:.0f} away)", NameOf(a_obj), bestDist);
+		p->PickUpObject(found, 1, false, false);
+		return true;
+	}
+
+	// ---------------------------------------------------------------- rearming
+	void Rearm()
+	{
+		auto* p = RE::PlayerCharacter::GetSingleton();
+		auto* em = RE::ActorEquipManager::GetSingleton();
+		auto* dom = RE::BGSDefaultObjectManager::GetSingleton();
+		if (!p || !em || !dom || p->IsDead()) {
+			return;
+		}
+		Loadout l;
+		{
+			std::scoped_lock lk(g_lock);
+			l = g_loadout;
+			g_quietUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		}
+		if (!l.any()) {
+			if (g_set.notify) {
+				RE::SendHUDMessage::ShowHUDMessage("Rearm: no weapons remembered yet (equip them once)", nullptr, false);
+			}
+			return;
+		}
+		auto* rightSlot = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kRightHandEquip);
+		auto* leftSlot = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kLeftHandEquip);
+		std::vector<std::string> done, replaced, missing;
+
+		// disarmed items on the ground first
+		for (const auto id : { l.right.form, l.left.form }) {
+			auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(id);
+			if (obj && !obj->As<RE::SpellItem>()) {
+				auto inv = p->GetInventory();
+				if (!Entry(inv, obj)) {
+					PickUpNearby(p, obj);
+				}
+			}
+		}
+
+		auto inv = p->GetInventory();
+		RE::TESBoundObject* rightUsed = nullptr;
+		auto equipHand = [&](const Hand& h, bool a_left) {
+			if (!h.form) {
+				return;
+			}
+			auto* form = RE::TESForm::LookupByID(h.form);
+			if (!form) {
+				return;
+			}
+			auto* slot = a_left ? leftSlot : rightSlot;
+			if (auto* spell = form->As<RE::SpellItem>()) {
+				if (p->HasSpell(spell)) {
+					if (p->GetEquippedObject(a_left) != spell) {
+						em->EquipSpell(p, spell, slot);
+					}
+					done.push_back(NameOf(spell));
+				} else {
+					missing.push_back(NameOf(spell));
+				}
+				return;
+			}
+			auto* obj = form->As<RE::TESBoundObject>();
+			if (!obj) {
+				return;
+			}
+			if (p->GetEquippedObject(a_left) == form) {
+				done.push_back(NameOf(form));
+				if (!a_left) {
+					rightUsed = obj;
+				}
+				return;
+			}
+			std::int32_t count = 0;
+			auto*        entry = Entry(inv, obj, &count);
+			// the same weapon in both hands needs two of them
+			if (entry && a_left && rightUsed == obj && count < 2) {
+				entry = nullptr;
+			}
+			if (entry) {
+				em->EquipObject(p, obj, BestCopy(entry, h), 1, IsShield(obj) ? nullptr : slot, false, false, true, true);
+				done.push_back(NameOf(obj));
+				if (!a_left) {
+					rightUsed = obj;
+				}
+				return;
+			}
+			auto* rep = Replacement(inv, form);
+			if (rep && a_left && rep == rightUsed) {
+				std::int32_t c = 0;
+				Entry(inv, rep, &c);
+				if (c < 2) {
+					rep = Replacement(inv, form, rep);
+				}
+			}
+			if (rep) {
+				auto* e = Entry(inv, rep);
+				em->EquipObject(p, rep, e && e->extraLists && !e->extraLists->empty() ? e->extraLists->front() : nullptr, 1,
+					IsShield(rep) ? nullptr : slot, false, false, true, true);
+				replaced.push_back(NameOf(form) + " -> " + NameOf(rep));
+				if (!a_left) {
+					rightUsed = rep;
+				}
+			} else {
+				missing.push_back(NameOf(form));
+			}
+		};
+		equipHand(l.right, false);
+		// a two-handed weapon or bow in the right hand takes the left hand too
+		bool twoHanded = false;
+		if (auto* w = rightUsed ? rightUsed->As<RE::TESObjectWEAP>() : nullptr) {
+			const auto t = w->GetWeaponType();
+			twoHanded = t == RE::WEAPON_TYPE::kTwoHandSword || t == RE::WEAPON_TYPE::kTwoHandAxe || t == RE::WEAPON_TYPE::kBow ||
+			            t == RE::WEAPON_TYPE::kCrossbow;
+		}
+		if (!twoHanded) {
+			equipHand(l.left, true);
+		}
+		if (l.ammo) {
+			auto* ammo = RE::TESForm::LookupByID<RE::TESAmmo>(l.ammo);
+			if (ammo && p->GetCurrentAmmo() != ammo) {
+				if (Entry(inv, ammo)) {
+					em->EquipObject(p, ammo, nullptr, 1, nullptr, false, false, false, true);
+				} else if (auto* rep = Replacement(inv, ammo)) {
+					em->EquipObject(p, rep, nullptr, 1, nullptr, false, false, false, true);
+					replaced.push_back(NameOf(ammo) + " -> " + NameOf(rep));
+				}
+			}
+		}
+		if (g_set.drawAfter && (!done.empty() || !replaced.empty())) {
+			p->DrawWeaponMagicHands(true);
+		}
+
+		std::string msg;
+		auto join = [](const std::vector<std::string>& v) {
+			std::string s;
+			for (const auto& x : v) {
+				s += (s.empty() ? "" : ", ") + x;
+			}
+			return s;
+		};
+		if (!done.empty()) {
+			msg = "Rearmed: " + join(done);
+		}
+		if (!replaced.empty()) {
+			msg += (msg.empty() ? "Rearmed with replacements: " : "; replaced: ") + join(replaced);
+		}
+		if (!missing.empty()) {
+			msg += (msg.empty() ? "" : "; ") + std::string("not found: ") + join(missing);
+		}
+		logger::info("{}", msg);
+		if (g_set.notify && !msg.empty()) {
+			RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false);
+		}
+	}
+
+	// ---------------------------------------------------------------- events
+	class EquipSink : public RE::BSTEventSink<RE::TESEquipEvent>
+	{
+	public:
+		RE::BSEventNotifyControl ProcessEvent(const RE::TESEquipEvent* a_event, RE::BSTEventSource<RE::TESEquipEvent>*) override
+		{
+			if (a_event && a_event->equipped && a_event->actor && a_event->actor->IsPlayerRef()) {
+				auto* f = RE::TESForm::LookupByID(a_event->baseObject);
+				if (f && (f->Is(RE::FormType::Weapon) || f->Is(RE::FormType::Spell) || f->Is(RE::FormType::Ammo) || IsShield(f))) {
+					QueueSnapshot();
+				}
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
+	} g_equipSink;
+
+	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
+	{
+	public:
+		RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
+		{
+			auto* ue = RE::UserEvents::GetSingleton();
+			for (auto* e = a_event ? *a_event : nullptr; e; e = e->next) {
+				auto* b = e->AsButtonEvent();
+				if (!b || !ue || b->QUserEvent() != ue->readyWeapon) {
+					continue;
+				}
+				if (b->IsUp()) {
+					fired_ = false;
+				} else if (b->IsHeld() && !fired_ && b->HeldDuration() >= g_set.holdSeconds) {
+					fired_ = true;
+					auto* ui = RE::UI::GetSingleton();
+					if (ui && !ui->GameIsPaused()) {
+						logger::info("Ready Weapon held {:.1f} s: rearming", b->HeldDuration());
+						Rearm();
+					}
+				}
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
+
+	private:
+		bool fired_ = false;
+	} g_inputSink;
+
+	// ---------------------------------------------------------------- the co-save
+	constexpr std::uint32_t kRecord = 'LOAD';
+	constexpr std::uint32_t kRecordVersion = 1;
+
+	void OnSave(SKSE::SerializationInterface* a_intfc)
+	{
+		Loadout l;
+		{
+			std::scoped_lock lk(g_lock);
+			l = g_loadout;
+		}
+		if (!a_intfc->OpenRecord(kRecord, kRecordVersion)) {
+			return;
+		}
+		for (const auto* h : { &l.right, &l.left }) {
+			a_intfc->WriteRecordData(h->form);
+			a_intfc->WriteRecordData(h->enchant);
+			a_intfc->WriteRecordData(h->health);
+		}
+		a_intfc->WriteRecordData(l.ammo);
+	}
+
+	RE::FormID Resolve(SKSE::SerializationInterface* a_intfc, RE::FormID a_id)
+	{
+		RE::FormID out = 0;
+		return a_id && a_intfc->ResolveFormID(a_id, out) ? out : 0;
+	}
+
+	void OnLoad(SKSE::SerializationInterface* a_intfc)
+	{
+		std::uint32_t type, version, length;
+		Loadout       l;
+		while (a_intfc->GetNextRecordInfo(type, version, length)) {
+			if (type != kRecord || version != kRecordVersion) {
+				continue;
+			}
+			for (auto* h : { &l.right, &l.left }) {
+				a_intfc->ReadRecordData(h->form);
+				a_intfc->ReadRecordData(h->enchant);
+				a_intfc->ReadRecordData(h->health);
+				h->form = Resolve(a_intfc, h->form);
+				h->enchant = Resolve(a_intfc, h->enchant);
+			}
+			a_intfc->ReadRecordData(l.ammo);
+			l.ammo = Resolve(a_intfc, l.ammo);
+		}
+		std::scoped_lock lk(g_lock);
+		g_loadout = l;
+		logger::info("loaded: right {:08X}, left {:08X}, ammo {:08X}", l.right.form, l.left.form, l.ammo);
+	}
+
+	void OnRevert(SKSE::SerializationInterface*)
+	{
+		std::scoped_lock lk(g_lock);
+		g_loadout = {};
+	}
+
+	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
+	{
+		switch (a_msg->type) {
+		case SKSE::MessagingInterface::kDataLoaded:
+			RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESEquipEvent>(&g_equipSink);
+			RE::BSInputDeviceManager::GetSingleton()->AddEventSink(&g_inputSink);
+			logger::info("watching equips and the Ready Weapon key");
+			break;
+		case SKSE::MessagingInterface::kPostLoadGame:
+		case SKSE::MessagingInterface::kNewGame:
+			{
+				bool empty;
+				{
+					std::scoped_lock lk(g_lock);
+					empty = !g_loadout.any();
+				}
+				if (empty) {
+					SKSE::GetTaskInterface()->AddTask([] { Snapshot(); });  // a save from before Rearm: what is in the hands now
+				}
+			}
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
+{
+	SKSE::Init(a_skse);
+	logger::info("Rearm 1.0.0 loading; game runtime {}", REL::Module::get().version().string());
+	LoadSettings();
+	auto* ser = SKSE::GetSerializationInterface();
+	ser->SetUniqueID('RARM');
+	ser->SetSaveCallback(OnSave);
+	ser->SetLoadCallback(OnLoad);
+	ser->SetRevertCallback(OnRevert);
+	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
+	return true;
+}

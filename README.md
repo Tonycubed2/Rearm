@@ -4,10 +4,11 @@ An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **press the Rea
 
 ## What it does
 
+- **Look up and press R: bow and arrows at once.** Looking up (the centre of the screen 25 degrees or more above level, first or third person; Rearm.ini fLookUpDegrees), pressing R equips your best bow and your best arrows at once, whatever is in your hands (sword, spells, shield or nothing), and draws the bow, so you can shoot flying enemies right away. Never Mephala's arrows or "Last Chance" arrows. With a bow or crossbow already in your hand, R draws and sheathes as always and nothing is swapped. No bow carried: R works as below.
 - **Remembers your loadout.** Every time you equip a weapon, a shield, ammo or a spell in a hand, Rearm remembers it. The loadout is kept in your save (SKSE co-save).
-- **Empty hands: press R, no waiting.** With nothing in your hands (no weapon, shield, spell or scroll; bare fists or only a torch count as empty), pressing R equips at once: your remembered weapons when you still carry one of them, otherwise the choice by where you look (below). The weapons are drawn.
+- **Empty hands: press R, no waiting** (looking level or down). With nothing in your hands (no weapon, shield, spell or scroll; bare fists or only a torch count as empty), pressing R equips at once: your remembered weapons when you still carry one of them, otherwise the choice by where you look (below). The weapons are drawn.
 - **Something in your hands:** a tap of R draws and sheathes as always. **Hold R for 3 seconds** to rearm by where you look:
-  - looking up (30 degrees or more above level): your best bow and your best arrows (never Mephala's arrows or "Last Chance" arrows);
+  - looking up (fLookUpDegrees, 25 degrees or more above level): your best bow and your best arrows (never Mephala's arrows or "Last Chance" arrows);
   - looking level or down: your two best one-handed weapons, one in each hand; with only one, that one;
   - nothing of that kind carried: the remembered loadout.
 - **Nothing remembered yet:** the most powerful weapon you carry, with your best shield when it is one-handed.
@@ -27,6 +28,7 @@ An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **press the Rea
 | fPickUpRange | 1750 | how close a dropped weapon must be to be picked up (game units, 1750 = about 25 m; 0 = never) |
 | bNotify | 1 | show what was equipped |
 | bDrawAfter | 1 | draw the weapons after rearming |
+| fLookUpDegrees | 25 | how far above level (degrees) the view must point to count as looking up |
 
 The key is the game's own Ready Weapon key, so a remapped key works too.
 

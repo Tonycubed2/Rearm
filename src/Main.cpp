@@ -28,6 +28,16 @@
 // The game's own R then draws them; if it sheathed instead (your fists were out), Rearm draws them again.
 // With something already in your hands, R draws and sheathes as always and a 3 second hold still rearms by where you look.
 // Not in menus, dialogue, while the game is paused, while fighting controls are disabled, or in an OStim scene.
+//
+// Version 5: look up and press R - your best bow and best arrows at once, whatever is in your hands (sword, spells,
+// shield, empty hands), and the bow is drawn, so flying enemies can be shot right away. "Up" is the view at the centre
+// of the screen (the game's world camera, first and third person) at least fLookUpDegrees (Rearm.ini, default 25) above
+// level; the 3 second hold uses the same angle. A bow or crossbow already in your hand: R draws and sheathes as always,
+// nothing is swapped. Looking level or down: as in version 4.
+// The game acts on the Ready Weapon press itself (ReadyWeaponHandler::ProcessButton, 1.6.1170 at +0x79F5F0: only when
+// value != 0 and heldDownSecs == 0; it calls DrawWeaponMagicHands(weapon state < kDrawn)), so on that same press it
+// sheathes whatever was drawn. Rearm then watches the weapon state for up to 3 seconds and draws the bow as soon as the
+// sheathe has finished, until the bow is out.
 #include "PCH.h"
 
 #include <SimpleIni.h>
@@ -35,7 +45,7 @@
 #undef GetObject  // windows.h maps it to GetObjectW
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 4, 0, 0, 0 },
+	.Version = REL::Version{ 5, 0, 0, 0 },
 	.Name = "Rearm"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -50,6 +60,7 @@ namespace
 		float pickUpRange = 1750.0f;  // game units (25 m); 0 = never pick up
 		bool  notify = true;
 		bool  drawAfter = true;
+		float lookUpDegrees = 25.0f;  // at least this far above level counts as looking up
 	} g_set;
 
 	void LoadSettings()
@@ -64,8 +75,9 @@ namespace
 		g_set.pickUpRange = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fPickUpRange", 1750.0)), 0.0f, 10000.0f);
 		g_set.notify = ini.GetBoolValue("General", "bNotify", true);
 		g_set.drawAfter = ini.GetBoolValue("General", "bDrawAfter", true);
-		logger::info("settings: hold {} s, pick-up range {}, notifications {}, draw after {}", g_set.holdSeconds, g_set.pickUpRange,
-			g_set.notify, g_set.drawAfter);
+		g_set.lookUpDegrees = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fLookUpDegrees", 25.0)), 5.0f, 85.0f);
+		logger::info("settings: hold {} s, pick-up range {}, notifications {}, draw after {}, looking up from {} degrees", g_set.holdSeconds,
+			g_set.pickUpRange, g_set.notify, g_set.drawAfter, g_set.lookUpDegrees);
 	}
 
 	// ---------------------------------------------------------------- the remembered loadout
@@ -545,11 +557,14 @@ namespace
 		       t == RE::WEAPON_TYPE::kOneHandMace;
 	}
 
-	// how far above level the view at the centre of the screen points, in degrees (camera; the player's own aim if no camera)
+	// how far above level the view at the centre of the screen points, in degrees (camera; the player's own aim if no camera).
+	// Checked in SkyrimSE.exe 1.6.1170: NiCamera's world-to-camera matrix (+0xD2C910) takes the depth from the world
+	// rotation's column 0 (entries 0x7C/0x88/0x94) and the screen up from column 1, so the view direction is column 0 and
+	// its world Z (up) part is entry[2][0]. This is the camera the world is drawn with, in first and third person alike.
 	float LookUpDegrees(RE::PlayerCharacter* p)
 	{
 		if (auto* cam = RE::Main::WorldRootCamera()) {
-			const float z = cam->world.rotate.entry[2][0];  // the camera looks along its own +X
+			const float z = cam->world.rotate.entry[2][0];  // the camera looks along its own +X (column 0)
 			return std::asin(std::clamp(z, -1.0f, 1.0f)) * 57.29578f;
 		}
 		return -p->GetAngleX() * 57.29578f;  // the actor's pitch is negative when looking up
@@ -573,6 +588,31 @@ namespace
 		}
 	}
 
+	RE::TESObjectWEAP* BestBow(RE::TESObjectREFR::InventoryItemMap& a_inv)
+	{
+		RE::TESObjectWEAP* bow = nullptr;
+		for (auto& [obj, data] : a_inv) {
+			auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+			if (w && data.first > 0 && w->GetPlayable() && w->IsBow() && (!bow || w->GetAttackDamage() > bow->GetAttackDamage())) {
+				bow = w;
+			}
+		}
+		return bow;
+	}
+
+	RE::TESAmmo* BestArrows(RE::TESObjectREFR::InventoryItemMap& a_inv)
+	{
+		RE::TESAmmo* arrows = nullptr;
+		for (auto& [obj, data] : a_inv) {
+			auto* am = obj ? obj->As<RE::TESAmmo>() : nullptr;
+			if (am && data.first > 0 && am->GetPlayable() && !am->IsBolt() && !ExcludedArrow(am) &&
+				(!arrows || am->GetRuntimeData().data.damage > arrows->GetRuntimeData().data.damage)) {
+				arrows = am;
+			}
+		}
+		return arrows;
+	}
+
 	void Rearm(bool a_draw = true)
 	{
 		auto* p = RE::PlayerCharacter::GetSingleton();
@@ -592,23 +632,9 @@ namespace
 		auto        inv = p->GetInventory();
 		std::string msg;
 
-		if (up >= 30.0f) {
-			RE::TESObjectWEAP* bow = nullptr;
-			for (auto& [obj, data] : inv) {
-				auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
-				if (w && data.first > 0 && w->GetPlayable() && w->IsBow() && (!bow || w->GetAttackDamage() > bow->GetAttackDamage())) {
-					bow = w;
-				}
-			}
-			if (bow) {
-				RE::TESAmmo* arrows = nullptr;
-				for (auto& [obj, data] : inv) {
-					auto* am = obj ? obj->As<RE::TESAmmo>() : nullptr;
-					if (am && data.first > 0 && am->GetPlayable() && !am->IsBolt() && !ExcludedArrow(am) &&
-						(!arrows || am->GetRuntimeData().data.damage > arrows->GetRuntimeData().data.damage)) {
-						arrows = am;
-					}
-				}
+		if (up >= g_set.lookUpDegrees) {
+			if (auto* bow = BestBow(inv)) {
+				auto* arrows = BestArrows(inv);
 				em->EquipObject(p, bow, nullptr, 1, rightSlot, false, false, true, true);
 				if (arrows) {
 					em->EquipObject(p, arrows, nullptr, 1, nullptr, false, false, false, true);
@@ -782,6 +808,114 @@ namespace
 		});
 	}
 
+	// ---------------------------------------------------------------- look up + R: bow and arrows at once (version 5)
+	bool BowInHand(RE::PlayerCharacter* p)
+	{
+		auto* f = p->GetEquippedObject(false);
+		auto* w = f ? f->As<RE::TESObjectWEAP>() : nullptr;
+		return w && (w->IsBow() || w->IsCrossbow());
+	}
+
+	std::atomic<std::uint32_t> g_bowWatch{ 0 };  // the running watch; a newer watch (or a finished one) ends an older one
+
+	void EndBowWatch(std::uint32_t a_id)
+	{
+		auto expected = a_id;
+		g_bowWatch.compare_exchange_strong(expected, a_id + 1);
+	}
+
+	// the game sheathes on the same press when something was drawn: wait until the bow is out, draw it once the hands are
+	// sheathed (not while a draw or sheathe is still running), for up to 3 seconds
+	void EnsureBowDrawn()
+	{
+		if (!g_set.drawAfter) {
+			return;
+		}
+		const auto id = g_bowWatch += 2;
+		std::thread([id] {
+			for (int i = 0; i < 30 && g_bowWatch == id; ++i) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+				SKSE::GetTaskInterface()->AddTask([id, i] {
+					auto* p = RE::PlayerCharacter::GetSingleton();
+					if (g_bowWatch != id) {
+						return;
+					}
+					if (!p || p->IsDead()) {
+						EndBowWatch(id);
+						return;
+					}
+					if (!BowInHand(p)) {
+						if (i >= 10) {
+							logger::info("bow watch: no bow in the right hand after {} ms ({}): stopped", (i + 1) * 100, NameOf(p->GetEquippedObject(false)));
+							EndBowWatch(id);
+						}
+						return;  // the equip may still be settling
+					}
+					const auto st = p->AsActorState()->GetWeaponState();
+					if (st == RE::WEAPON_STATE::kDrawn) {
+						logger::info("bow drawn after {} ms: right {}, left {}, arrows {}", (i + 1) * 100, NameOf(p->GetEquippedObject(false)),
+							NameOf(p->GetEquippedObject(true)), NameOf(p->GetCurrentAmmo()));
+						EndBowWatch(id);
+						return;
+					}
+					if (st == RE::WEAPON_STATE::kSheathed) {
+						const char* why = "";
+						if (!CanRearmNow(p, &why)) {
+							logger::info("bow watch: not drawing now ({}): stopped", why);
+							EndBowWatch(id);
+							return;
+						}
+						logger::info("bow not out after R ({} ms, sheathed): drawing", (i + 1) * 100);
+						p->DrawWeaponMagicHands(true);
+					}
+				});
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));  // let the last check run
+			SKSE::GetTaskInterface()->AddTask([id] {
+				auto* p = RE::PlayerCharacter::GetSingleton();
+				if (g_bowWatch == id && p) {
+					logger::info("bow watch ended after 3 s without the bow out: weapon state {}, right {}",
+						static_cast<std::uint32_t>(p->AsActorState()->GetWeaponState()), NameOf(p->GetEquippedObject(false)));
+					EndBowWatch(id);
+				}
+			});
+		}).detach();
+	}
+
+	// returns true when the bow was equipped (this press is used)
+	bool BowAtOnce(RE::PlayerCharacter* p, float a_up)
+	{
+		auto* em = RE::ActorEquipManager::GetSingleton();
+		auto* dom = RE::BGSDefaultObjectManager::GetSingleton();
+		if (!em || !dom) {
+			return false;
+		}
+		auto  inv = p->GetInventory();
+		auto* bow = BestBow(inv);
+		if (!bow) {
+			logger::info("R pressed looking up ({:.0f} deg): no bow carried - nothing changed", a_up);
+			return false;
+		}
+		auto* arrows = BestArrows(inv);
+		{
+			std::scoped_lock lk(g_lock);
+			g_quietUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		}
+		logger::info("R pressed looking up ({:.0f} deg): bow and arrows at once - {} and {} (was: right {}, left {}, weapon state {})", a_up,
+			NameOf(bow), arrows ? NameOf(arrows) : "no arrows", NameOf(p->GetEquippedObject(false)), NameOf(p->GetEquippedObject(true)),
+			static_cast<std::uint32_t>(p->AsActorState()->GetWeaponState()));
+		em->EquipObject(p, bow, nullptr, 1, dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kRightHandEquip), false, false, true, true);
+		if (arrows && p->GetCurrentAmmo() != arrows) {
+			em->EquipObject(p, arrows, nullptr, 1, nullptr, false, false, false, true);
+		}
+		if (g_set.notify) {
+			const std::string msg = "Rearm (looking up): " + NameOf(bow) + (arrows ? ", " + NameOf(arrows) : std::string(", no arrows"));
+			RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false);
+		}
+		EnsureBowDrawn();
+		return true;
+	}
+
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
 	{
 	public:
@@ -804,9 +938,25 @@ namespace
 						DrawIfNotOut(false);
 					}
 				} else if (b->IsDown()) {
-					// version 4: empty hands - equip on the press itself, no hold
 					fired_ = false;
 					checkOnRelease_ = false;
+					// version 5: looking up - the bow at once, whatever is in the hands (a bow or crossbow in hand: as always)
+					if (!BowInHand(p)) {
+						const float up = LookUpDegrees(p);
+						if (up >= g_set.lookUpDegrees) {
+							const char* why = "";
+							if (!CanRearmNow(p, &why)) {
+								logger::info("R pressed looking up ({:.0f} deg): not now ({})", up, why);
+								fired_ = true;
+								continue;
+							}
+							if (BowAtOnce(p, up)) {
+								fired_ = true;  // this press is used: the 3 s hold does not rearm a second time
+								continue;
+							}
+						}
+					}
+					// version 4: empty hands - equip on the press itself, no hold
 					if (HandsEmpty(p)) {
 						const char* why = "";
 						if (CanRearmNow(p, &why)) {
@@ -930,7 +1080,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("Rearm 4 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("Rearm 5 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	auto* ser = SKSE::GetSerializationInterface();
 	ser->SetUniqueID('RARM');

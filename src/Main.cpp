@@ -9,6 +9,25 @@
 //  - Gone (dropped far away, sold, broken by a mod): the most powerful item of the same kind you carry instead: a weapon
 //    of the same type (sword, greatsword, bow, ...) with the highest damage, your best shield, the strongest arrows or
 //    bolts. A spell you still know is equipped again.
+//
+// Version 2: nothing remembered yet (a save where the hands were already empty when it was loaded, so there was nothing
+// to remember) no longer just says "no weapons remembered yet": the most powerful weapon you carry (highest damage, any
+// type) is equipped and drawn, with your best shield in the left hand when that weapon is one-handed.
+//
+// Version 3: hold R for 3 seconds (was 4) and Rearm looks where you look (the camera at the centre of the screen):
+//  - looking up (at the ceiling, 30 degrees or more above level): your best bow and your best arrows - never Mephala's
+//    arrows or "Last Chance" arrows;
+//  - looking level or down: your two best one-handed weapons, one in each hand; with only one, that one.
+//  - nothing of that kind in your bags: the remembered loadout as before (and the best weapon you carry).
+// A disarmed weapon lying near you is still picked up first.
+//
+// Version 4: no waiting when your hands are empty. When you press R and nothing is in your hands (no weapon, shield,
+// spell or scroll - bare fists or a torch only count as empty), Rearm equips at once on the key press:
+//  - your remembered weapons when you still carry one of them (or it lies near you), else
+//  - the choice by where you look (up: best bow and arrows; level or down: two best one-handed weapons).
+// The game's own R then draws them; if it sheathed instead (your fists were out), Rearm draws them again.
+// With something already in your hands, R draws and sheathes as always and a 3 second hold still rearms by where you look.
+// Not in menus, dialogue, while the game is paused, while fighting controls are disabled, or in an OStim scene.
 #include "PCH.h"
 
 #include <SimpleIni.h>
@@ -16,7 +35,7 @@
 #undef GetObject  // windows.h maps it to GetObjectW
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 1, 0, 0, 0 },
+	.Version = REL::Version{ 4, 0, 0, 0 },
 	.Name = "Rearm"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -27,7 +46,7 @@ namespace
 	// ---------------------------------------------------------------- settings (Data\SKSE\Plugins\Rearm.ini)
 	struct Settings
 	{
-		float holdSeconds = 4.0f;
+		float holdSeconds = 3.0f;
 		float pickUpRange = 1750.0f;  // game units (25 m); 0 = never pick up
 		bool  notify = true;
 		bool  drawAfter = true;
@@ -41,7 +60,7 @@ namespace
 			logger::info("Rearm.ini not found: defaults (hold {} s)", g_set.holdSeconds);
 			return;
 		}
-		g_set.holdSeconds = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fHoldSeconds", 4.0)), 0.5f, 30.0f);
+		g_set.holdSeconds = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fHoldSeconds", 3.0)), 0.5f, 30.0f);
 		g_set.pickUpRange = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fPickUpRange", 1750.0)), 0.0f, 10000.0f);
 		g_set.notify = ini.GetBoolValue("General", "bNotify", true);
 		g_set.drawAfter = ini.GetBoolValue("General", "bDrawAfter", true);
@@ -287,7 +306,7 @@ namespace
 	}
 
 	// ---------------------------------------------------------------- rearming
-	void Rearm()
+	void RearmRemembered(bool a_draw = true)
 	{
 		auto* p = RE::PlayerCharacter::GetSingleton();
 		auto* em = RE::ActorEquipManager::GetSingleton();
@@ -302,8 +321,65 @@ namespace
 			g_quietUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 		}
 		if (!l.any()) {
+			// nothing remembered: the most powerful weapon carried, and the best shield with a one-handed one
+			auto                 inv0 = p->GetInventory();
+			RE::TESObjectWEAP*   best = nullptr;
+			for (auto& [obj, data] : inv0) {
+				auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+				if (!w || data.first <= 0 || !w->GetPlayable() || w->IsStaff() || w->GetWeaponType() == RE::WEAPON_TYPE::kHandToHandMelee) {
+					continue;
+				}
+				if (!best || w->GetAttackDamage() > best->GetAttackDamage()) {
+					best = w;
+				}
+			}
+			if (!best) {
+				logger::info("nothing remembered and no weapon carried");
+				if (g_set.notify) {
+					RE::SendHUDMessage::ShowHUDMessage("Rearm: you carry no weapon", nullptr, false);
+				}
+				return;
+			}
+			auto* rs = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kRightHandEquip);
+			auto* ls = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kLeftHandEquip);
+			em->EquipObject(p, best, nullptr, 1, rs, false, false, true, true);
+			std::string msg = "Rearm: nothing remembered - equipped your best weapon, " + NameOf(best);
+			const auto  t = best->GetWeaponType();
+			const bool  oneHanded = t == RE::WEAPON_TYPE::kOneHandSword || t == RE::WEAPON_TYPE::kOneHandDagger ||
+			                       t == RE::WEAPON_TYPE::kOneHandAxe || t == RE::WEAPON_TYPE::kOneHandMace;
+			if (oneHanded) {
+				RE::TESObjectARMO* shield = nullptr;
+				for (auto& [obj, data] : inv0) {
+					auto* a = obj ? obj->As<RE::TESObjectARMO>() : nullptr;
+					if (a && data.first > 0 && a->IsShield() && a->GetPlayable() && (!shield || a->GetArmorRating() > shield->GetArmorRating())) {
+						shield = a;
+					}
+				}
+				if (shield) {
+					em->EquipObject(p, shield, nullptr, 1, ls, false, false, true, true);
+					msg += " and " + NameOf(shield);
+				}
+			}
+			if (best->IsBow() || best->IsCrossbow()) {
+				RE::TESAmmo* arrows = nullptr;
+				const bool   bolts = best->IsCrossbow();
+				for (auto& [obj, data] : inv0) {
+					auto* am = obj ? obj->As<RE::TESAmmo>() : nullptr;
+					if (am && data.first > 0 && am->GetPlayable() && am->IsBolt() == bolts &&
+						(!arrows || am->GetRuntimeData().data.damage > arrows->GetRuntimeData().data.damage)) {
+						arrows = am;
+					}
+				}
+				if (arrows) {
+					em->EquipObject(p, arrows, nullptr, 1, nullptr, false, false, false, true);
+				}
+			}
+			if (a_draw && g_set.drawAfter) {
+				p->DrawWeaponMagicHands(true);
+			}
+			logger::info("{}", msg);
 			if (g_set.notify) {
-				RE::SendHUDMessage::ShowHUDMessage("Rearm: no weapons remembered yet (equip them once)", nullptr, false);
+				RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false);
 			}
 			return;
 		}
@@ -411,7 +487,7 @@ namespace
 				}
 			}
 		}
-		if (g_set.drawAfter && (!done.empty() || !replaced.empty())) {
+		if (a_draw && g_set.drawAfter && (!done.empty() || !replaced.empty())) {
 			p->DrawWeaponMagicHands(true);
 		}
 
@@ -454,6 +530,258 @@ namespace
 		}
 	} g_equipSink;
 
+	// ---------------------------------------------------------------- Rearm by where you look (version 3)
+	bool ExcludedArrow(const RE::TESAmmo* a_ammo)
+	{
+		std::string n = a_ammo && a_ammo->GetName() ? a_ammo->GetName() : "";
+		std::ranges::transform(n, n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return n.find("mephala") != std::string::npos || n.find("last chance") != std::string::npos;
+	}
+
+	bool IsOneHanded(const RE::TESObjectWEAP* w)
+	{
+		const auto t = w->GetWeaponType();
+		return t == RE::WEAPON_TYPE::kOneHandSword || t == RE::WEAPON_TYPE::kOneHandDagger || t == RE::WEAPON_TYPE::kOneHandAxe ||
+		       t == RE::WEAPON_TYPE::kOneHandMace;
+	}
+
+	// how far above level the view at the centre of the screen points, in degrees (camera; the player's own aim if no camera)
+	float LookUpDegrees(RE::PlayerCharacter* p)
+	{
+		if (auto* cam = RE::Main::WorldRootCamera()) {
+			const float z = cam->world.rotate.entry[2][0];  // the camera looks along its own +X
+			return std::asin(std::clamp(z, -1.0f, 1.0f)) * 57.29578f;
+		}
+		return -p->GetAngleX() * 57.29578f;  // the actor's pitch is negative when looking up
+	}
+
+	void PickUpRemembered(RE::PlayerCharacter* p)
+	{
+		Loadout l;
+		{
+			std::scoped_lock lk(g_lock);
+			l = g_loadout;
+		}
+		for (const auto id : { l.right.form, l.left.form }) {
+			auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(id);
+			if (obj && !obj->As<RE::SpellItem>()) {
+				auto inv = p->GetInventory();
+				if (!Entry(inv, obj)) {
+					PickUpNearby(p, obj);
+				}
+			}
+		}
+	}
+
+	void Rearm(bool a_draw = true)
+	{
+		auto* p = RE::PlayerCharacter::GetSingleton();
+		auto* em = RE::ActorEquipManager::GetSingleton();
+		auto* dom = RE::BGSDefaultObjectManager::GetSingleton();
+		if (!p || !em || !dom || p->IsDead()) {
+			return;
+		}
+		{
+			std::scoped_lock lk(g_lock);
+			g_quietUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		}
+		PickUpRemembered(p);
+		auto*       rightSlot = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kRightHandEquip);
+		auto*       leftSlot = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kLeftHandEquip);
+		const float up = LookUpDegrees(p);
+		auto        inv = p->GetInventory();
+		std::string msg;
+
+		if (up >= 30.0f) {
+			RE::TESObjectWEAP* bow = nullptr;
+			for (auto& [obj, data] : inv) {
+				auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+				if (w && data.first > 0 && w->GetPlayable() && w->IsBow() && (!bow || w->GetAttackDamage() > bow->GetAttackDamage())) {
+					bow = w;
+				}
+			}
+			if (bow) {
+				RE::TESAmmo* arrows = nullptr;
+				for (auto& [obj, data] : inv) {
+					auto* am = obj ? obj->As<RE::TESAmmo>() : nullptr;
+					if (am && data.first > 0 && am->GetPlayable() && !am->IsBolt() && !ExcludedArrow(am) &&
+						(!arrows || am->GetRuntimeData().data.damage > arrows->GetRuntimeData().data.damage)) {
+						arrows = am;
+					}
+				}
+				em->EquipObject(p, bow, nullptr, 1, rightSlot, false, false, true, true);
+				if (arrows) {
+					em->EquipObject(p, arrows, nullptr, 1, nullptr, false, false, false, true);
+				}
+				msg = "Rearm (looking up): " + NameOf(bow) + (arrows ? ", " + NameOf(arrows) : std::string(", no arrows"));
+			}
+		} else {
+			// the two best one-handed weapons: a second copy of the best counts as the second
+			RE::TESObjectWEAP* first = nullptr;
+			RE::TESObjectWEAP* second = nullptr;
+			std::int32_t       firstCount = 0;
+			for (auto& [obj, data] : inv) {
+				auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+				if (!w || data.first <= 0 || !w->GetPlayable() || !IsOneHanded(w)) {
+					continue;
+				}
+				if (!first || w->GetAttackDamage() > first->GetAttackDamage()) {
+					second = first;
+					first = w;
+					firstCount = data.first;
+				} else if (!second || w->GetAttackDamage() > second->GetAttackDamage()) {
+					second = w;
+				}
+			}
+			if (first && firstCount >= 2 && (!second || first->GetAttackDamage() >= second->GetAttackDamage())) {
+				second = first;
+			}
+			if (first) {
+				em->EquipObject(p, first, nullptr, 1, rightSlot, false, false, true, true);
+				msg = "Rearm: " + NameOf(first);
+				if (second) {
+					em->EquipObject(p, second, nullptr, 1, leftSlot, false, false, true, true);
+					msg += " and " + NameOf(second);
+				}
+			}
+		}
+
+		if (msg.empty()) {
+			logger::info("looking {:.0f} degrees up: nothing of that kind carried - the remembered loadout", up);
+			RearmRemembered(a_draw);
+			return;
+		}
+		if (a_draw && g_set.drawAfter) {
+			p->DrawWeaponMagicHands(true);
+		}
+		logger::info("looking {:.0f} degrees up: {}", up, msg);
+		if (g_set.notify) {
+			RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false);
+		}
+	}
+
+	// ---------------------------------------------------------------- instant rearm on an empty-handed press (version 4)
+	RE::TESFaction* g_ostimSceneFaction = nullptr;  // OStim.esp 0xECA: OStim NG puts every scene actor in it, removes on end
+
+	// something is ready in this hand: a weapon (not bare fists), a shield, a spell or a scroll. A torch does not count.
+	bool HandReadied(const RE::TESForm* f)
+	{
+		if (!f) {
+			return false;
+		}
+		if (auto* w = f->As<RE::TESObjectWEAP>()) {
+			return w->GetWeaponType() != RE::WEAPON_TYPE::kHandToHandMelee;
+		}
+		return f->Is(RE::FormType::Spell) || f->Is(RE::FormType::Scroll) || IsShield(f);
+	}
+
+	bool HandsEmpty(RE::PlayerCharacter* p)
+	{
+		return !HandReadied(p->GetEquippedObject(false)) && !HandReadied(p->GetEquippedObject(true));
+	}
+
+	// the same rules for the press and the hold: not in a menu that pauses the game, not in dialogue, not while the game
+	// has the fighting controls switched off (scenes, cutscenes), not dead, not in an OStim scene
+	bool CanRearmNow(RE::PlayerCharacter* p, const char** a_why)
+	{
+		auto* ui = RE::UI::GetSingleton();
+		auto* cm = RE::ControlMap::GetSingleton();
+		if (!p || p->IsDead()) {
+			*a_why = "dead";
+			return false;
+		}
+		if (!ui || ui->GameIsPaused()) {
+			*a_why = "game paused (menu open)";
+			return false;
+		}
+		if (ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) {
+			*a_why = "in dialogue";
+			return false;
+		}
+		if (cm && !cm->IsFightingControlsEnabled()) {
+			*a_why = "fighting controls disabled";
+			return false;
+		}
+		if (g_ostimSceneFaction && p->IsInFaction(g_ostimSceneFaction)) {
+			*a_why = "in an OStim scene";
+			return false;
+		}
+		return true;
+	}
+
+	// one of the remembered items is carried (or was just picked up from the ground), or a remembered spell is known
+	bool RememberedAvailable(RE::PlayerCharacter* p)
+	{
+		Loadout l;
+		{
+			std::scoped_lock lk(g_lock);
+			l = g_loadout;
+		}
+		auto inv = p->GetInventory();
+		for (const auto id : { l.right.form, l.left.form }) {
+			auto* form = id ? RE::TESForm::LookupByID(id) : nullptr;
+			if (!form) {
+				continue;
+			}
+			if (auto* spell = form->As<RE::SpellItem>(); spell && form->Is(RE::FormType::Spell)) {
+				if (p->HasSpell(spell)) {
+					return true;
+				}
+				continue;
+			}
+			if (auto* obj = form->As<RE::TESBoundObject>(); obj && Entry(inv, obj)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// equip at once; drawing is left to the game's own R and to DrawIfNotOut below
+	void RearmInstant(RE::PlayerCharacter* p)
+	{
+		PickUpRemembered(p);
+		if (RememberedAvailable(p)) {
+			logger::info("R pressed with empty hands: the remembered loadout, at once");
+			RearmRemembered(false);
+		} else {
+			logger::info("R pressed with empty hands: nothing remembered carried - by where you look, at once");
+			Rearm(false);
+		}
+	}
+
+	bool WeaponOut(RE::PlayerCharacter* p)
+	{
+		switch (p->AsActorState()->GetWeaponState()) {
+		case RE::WEAPON_STATE::kWantToDraw:
+		case RE::WEAPON_STATE::kDrawing:
+		case RE::WEAPON_STATE::kDrawn:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	// after the game has handled the same R press (it may draw or sheathe): when the hands ended up sheathed or sheathing,
+	// draw. a_onlyIfSheathing: the check right after the press, only acting when the game is putting them away.
+	void DrawIfNotOut(bool a_onlyIfSheathing)
+	{
+		if (!g_set.drawAfter) {
+			return;
+		}
+		SKSE::GetTaskInterface()->AddTask([a_onlyIfSheathing] {
+			auto* p = RE::PlayerCharacter::GetSingleton();
+			if (!p || p->IsDead() || HandsEmpty(p) || WeaponOut(p)) {
+				return;
+			}
+			const auto st = p->AsActorState()->GetWeaponState();
+			if (a_onlyIfSheathing && st == RE::WEAPON_STATE::kSheathed) {
+				return;  // the game has not acted on the press: it will draw (or sheathe) on the release, checked then
+			}
+			logger::info("weapons not out after R (state {}): drawing", static_cast<std::uint32_t>(st));
+			p->DrawWeaponMagicHands(true);
+		});
+	}
+
 	class InputSink : public RE::BSTEventSink<RE::InputEvent*>
 	{
 	public:
@@ -465,14 +793,41 @@ namespace
 				if (!b || !ue || b->QUserEvent() != ue->readyWeapon) {
 					continue;
 				}
+				auto* p = RE::PlayerCharacter::GetSingleton();
+				if (!p) {
+					continue;
+				}
 				if (b->IsUp()) {
 					fired_ = false;
+					if (checkOnRelease_) {
+						checkOnRelease_ = false;
+						DrawIfNotOut(false);
+					}
+				} else if (b->IsDown()) {
+					// version 4: empty hands - equip on the press itself, no hold
+					fired_ = false;
+					checkOnRelease_ = false;
+					if (HandsEmpty(p)) {
+						const char* why = "";
+						if (CanRearmNow(p, &why)) {
+							fired_ = true;  // this press is used: the 3 s hold does not rearm a second time
+							RearmInstant(p);
+							if (!HandsEmpty(p)) {
+								checkOnRelease_ = true;
+								DrawIfNotOut(true);
+							}
+						} else {
+							logger::info("R pressed with empty hands: not now ({})", why);
+						}
+					}
 				} else if (b->IsHeld() && !fired_ && b->HeldDuration() >= g_set.holdSeconds) {
 					fired_ = true;
-					auto* ui = RE::UI::GetSingleton();
-					if (ui && !ui->GameIsPaused()) {
+					const char* why = "";
+					if (CanRearmNow(p, &why)) {
 						logger::info("Ready Weapon held {:.1f} s: rearming", b->HeldDuration());
 						Rearm();
+					} else {
+						logger::info("Ready Weapon held {:.1f} s: not now ({})", b->HeldDuration(), why);
 					}
 				}
 			}
@@ -481,6 +836,7 @@ namespace
 
 	private:
 		bool fired_ = false;
+		bool checkOnRelease_ = false;
 	} g_inputSink;
 
 	// ---------------------------------------------------------------- the co-save
@@ -546,6 +902,10 @@ namespace
 		case SKSE::MessagingInterface::kDataLoaded:
 			RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESEquipEvent>(&g_equipSink);
 			RE::BSInputDeviceManager::GetSingleton()->AddEventSink(&g_inputSink);
+			if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+				g_ostimSceneFaction = dh->LookupForm<RE::TESFaction>(0xECA, "OStim.esp");
+			}
+			logger::info("OStim scene faction: {}", g_ostimSceneFaction ? "found" : "OStim.esp not loaded");
 			logger::info("watching equips and the Ready Weapon key");
 			break;
 		case SKSE::MessagingInterface::kPostLoadGame:
@@ -570,7 +930,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("Rearm 1.0.0 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("Rearm 4 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	auto* ser = SKSE::GetSerializationInterface();
 	ser->SetUniqueID('RARM');

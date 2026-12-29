@@ -1,11 +1,17 @@
 # Rearm
 
-An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **hold the Ready Weapon key (R) for 4 seconds to get your weapons back** after a disarm, a knockdown or anything else that took them out of your hands. No menus.
+An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **press the Ready Weapon key (R) with empty hands and your weapons are back at once** after a disarm, a knockdown or anything else that took them out of your hands. No menus.
 
 ## What it does
 
 - **Remembers your loadout.** Every time you equip a weapon, a shield, ammo or a spell in a hand, Rearm remembers it. The loadout is kept in your save (SKSE co-save).
-- **Hold R for 4 seconds** and the remembered loadout is equipped again and drawn. A normal tap of R still draws and sheathes as always.
+- **Empty hands: press R, no waiting.** With nothing in your hands (no weapon, shield, spell or scroll; bare fists or only a torch count as empty), pressing R equips at once: your remembered weapons when you still carry one of them, otherwise the choice by where you look (below). The weapons are drawn.
+- **Something in your hands:** a tap of R draws and sheathes as always. **Hold R for 3 seconds** to rearm by where you look:
+  - looking up (30 degrees or more above level): your best bow and your best arrows (never Mephala's arrows or "Last Chance" arrows);
+  - looking level or down: your two best one-handed weapons, one in each hand; with only one, that one;
+  - nothing of that kind carried: the remembered loadout.
+- **Nothing remembered yet:** the most powerful weapon you carry, with your best shield when it is one-handed.
+- Never in menus, dialogue, while the game has the fighting controls switched off, or in an OStim scene.
 - **Picks up a disarmed weapon** lying on the ground near you (within about 25 m; your own or unowned items only, never someone else's).
 - **Finds a replacement** when an item is gone (sold, dropped far away, broken by a mod): the most powerful item of the same kind you carry. A weapon of the same type (sword, greatsword, bow, ...) with the highest damage, your best shield, the strongest arrows or bolts. Spells you still know are equipped again.
 - **Picks the right copy** of an item when you carry several: the one with the same enchantment and tempering.
@@ -17,7 +23,7 @@ An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **hold the Read
 
 | Setting | Default | Meaning |
 |---|---|---|
-| fHoldSeconds | 4.0 | seconds to hold the Ready Weapon key |
+| fHoldSeconds | 3.0 | seconds to hold the Ready Weapon key when something is already in your hands (empty hands: no wait) |
 | fPickUpRange | 1750 | how close a dropped weapon must be to be picked up (game units, 1750 = about 25 m; 0 = never) |
 | bNotify | 1 | show what was equipped |
 | bDrawAfter | 1 | draw the weapons after rearming |

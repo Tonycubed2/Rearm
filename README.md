@@ -1,4 +1,6 @@
-# Rearm
+# Quick Draw Rearm - Instant Smart Equip and Bow Switch
+
+*Files, DLL and log keep the short name **Rearm** (Rearm.dll, Rearm.ini, Rearm.log).*
 
 An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **press the Ready Weapon key (R) with empty hands and your weapons are back at once** after a disarm, a knockdown or anything else that took them out of your hands. No menus.
 

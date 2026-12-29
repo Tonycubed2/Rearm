@@ -1,0 +1,4 @@
+Version 6
+- New INI setting: sHotkey. Put a key name there (for example G, F5, Mouse4 or GamepadLB) and that key does everything this mod does, while R works as in the normal game. Empty (the default) = the Ready Weapon key, as before. All key names are listed in the INI.
+- New INI setting: bInstantOnlyInCombat (default 0 = off). Set it to 1 and a tap equips weapons at once only while you are in combat.
+- Holding the key still gets your weapons back at any time, in or out of combat.

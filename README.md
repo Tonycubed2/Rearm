@@ -31,8 +31,10 @@ An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **press the Rea
 | bNotify | 1 | show what was equipped |
 | bDrawAfter | 1 | draw the weapons after rearming |
 | fLookUpDegrees | 25 | how far above level (degrees) the view must point to count as looking up |
+| bInstantOnlyInCombat | 0 | 1 = pressing R equips at once only in combat; out of combat a tap of R is the game's own (empty hands stay empty). Holding R still rearms at any time |
+| sHotkey | (empty) | the key the mod uses, by name (G, F5, Mouse4, GamepadLB, ...; the names are in the INI). Empty = the game's Ready Weapon key. With a key here, the Ready Weapon key works as in the normal game |
 
-The key is the game's own Ready Weapon key, so a remapped key works too.
+By default the key is the game's own Ready Weapon key, so a remapped key works too.
 
 ## Requirements
 

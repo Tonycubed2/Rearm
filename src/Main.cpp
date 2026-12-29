@@ -38,6 +38,14 @@
 // value != 0 and heldDownSecs == 0; it calls DrawWeaponMagicHands(weapon state < kDrawn)), so on that same press it
 // sheathes whatever was drawn. Rearm then watches the weapon state for up to 3 seconds and draws the bow as soon as the
 // sheathe has finished, until the bow is out.
+//
+// Version 6: bInstantOnlyInCombat (Rearm.ini, default 0). At 1, both "at once" presses (empty hands; looking up) work only
+// while the player is in combat. Out of combat a tap of R is the game's own R, whatever is in the hands; holding R for
+// fHoldSeconds rearms at any time.
+// Also version 6: sHotkey (Rearm.ini, default empty = the game's Ready Weapon key). With a key named there (G, F5, Mouse4,
+// GamepadLB, ...), that key does everything Rearm does (press and hold) and the Ready Weapon key is left to the game.
+// The game draws nothing on that key, so Rearm draws the weapons itself. It works only during normal play (the gameplay
+// controls on top, nothing being typed), because the game gives such a key no meaning Rearm could go by.
 #include "PCH.h"
 
 #include <SimpleIni.h>
@@ -45,7 +53,7 @@
 #undef GetObject  // windows.h maps it to GetObjectW
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 5, 0, 0, 0 },
+	.Version = REL::Version{ 6, 0, 0, 0 },
 	.Name = "Rearm"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -61,7 +69,88 @@ namespace
 		bool  notify = true;
 		bool  drawAfter = true;
 		float lookUpDegrees = 25.0f;  // at least this far above level counts as looking up
+		bool  instantOnlyInCombat = false;  // the press that equips at once: only in combat
 	} g_set;
+
+	// ---------------------------------------------------------------- sHotkey: a key by its name
+	struct Hotkey
+	{
+		bool             own = false;  // false: the game's Ready Weapon key
+		RE::INPUT_DEVICE device = RE::INPUT_DEVICE::kKeyboard;
+		std::uint32_t    code = 0;  // keyboard: scan code; mouse: button; gamepad: the XInput button bit (triggers 9 and 10)
+		std::string      name;
+	} g_key;
+
+	// letters and digits only, lower case: "Page Up", "page_up" and "PageUp" are the same key
+	std::string KeyText(std::string_view a_text)
+	{
+		std::string o;
+		for (const unsigned char c : a_text) {
+			if (std::isalnum(c)) {
+				o += static_cast<char>(std::tolower(c));
+			}
+		}
+		return o;
+	}
+
+	bool ParseHotkey(const std::string& a_text)
+	{
+		using D = RE::INPUT_DEVICE;
+		struct Name
+		{
+			std::string_view name;
+			D                device;
+			std::uint32_t    code;
+		};
+		static constexpr Name names[] = {
+			// keyboard: DirectInput scan codes (DIK_*)
+			{ "1", D::kKeyboard, 0x02 }, { "2", D::kKeyboard, 0x03 }, { "3", D::kKeyboard, 0x04 }, { "4", D::kKeyboard, 0x05 },
+			{ "5", D::kKeyboard, 0x06 }, { "6", D::kKeyboard, 0x07 }, { "7", D::kKeyboard, 0x08 }, { "8", D::kKeyboard, 0x09 },
+			{ "9", D::kKeyboard, 0x0A }, { "0", D::kKeyboard, 0x0B }, { "minus", D::kKeyboard, 0x0C }, { "equals", D::kKeyboard, 0x0D },
+			{ "backspace", D::kKeyboard, 0x0E }, { "tab", D::kKeyboard, 0x0F },
+			{ "q", D::kKeyboard, 0x10 }, { "w", D::kKeyboard, 0x11 }, { "e", D::kKeyboard, 0x12 }, { "r", D::kKeyboard, 0x13 },
+			{ "t", D::kKeyboard, 0x14 }, { "y", D::kKeyboard, 0x15 }, { "u", D::kKeyboard, 0x16 }, { "i", D::kKeyboard, 0x17 },
+			{ "o", D::kKeyboard, 0x18 }, { "p", D::kKeyboard, 0x19 }, { "leftbracket", D::kKeyboard, 0x1A }, { "rightbracket", D::kKeyboard, 0x1B },
+			{ "enter", D::kKeyboard, 0x1C }, { "leftctrl", D::kKeyboard, 0x1D },
+			{ "a", D::kKeyboard, 0x1E }, { "s", D::kKeyboard, 0x1F }, { "d", D::kKeyboard, 0x20 }, { "f", D::kKeyboard, 0x21 },
+			{ "g", D::kKeyboard, 0x22 }, { "h", D::kKeyboard, 0x23 }, { "j", D::kKeyboard, 0x24 }, { "k", D::kKeyboard, 0x25 },
+			{ "l", D::kKeyboard, 0x26 }, { "semicolon", D::kKeyboard, 0x27 }, { "apostrophe", D::kKeyboard, 0x28 },
+			{ "leftshift", D::kKeyboard, 0x2A }, { "backslash", D::kKeyboard, 0x2B },
+			{ "z", D::kKeyboard, 0x2C }, { "x", D::kKeyboard, 0x2D }, { "c", D::kKeyboard, 0x2E }, { "v", D::kKeyboard, 0x2F },
+			{ "b", D::kKeyboard, 0x30 }, { "n", D::kKeyboard, 0x31 }, { "m", D::kKeyboard, 0x32 }, { "comma", D::kKeyboard, 0x33 },
+			{ "period", D::kKeyboard, 0x34 }, { "slash", D::kKeyboard, 0x35 }, { "rightshift", D::kKeyboard, 0x36 },
+			{ "leftalt", D::kKeyboard, 0x38 }, { "space", D::kKeyboard, 0x39 }, { "capslock", D::kKeyboard, 0x3A },
+			{ "f1", D::kKeyboard, 0x3B }, { "f2", D::kKeyboard, 0x3C }, { "f3", D::kKeyboard, 0x3D }, { "f4", D::kKeyboard, 0x3E },
+			{ "f5", D::kKeyboard, 0x3F }, { "f6", D::kKeyboard, 0x40 }, { "f7", D::kKeyboard, 0x41 }, { "f8", D::kKeyboard, 0x42 },
+			{ "f9", D::kKeyboard, 0x43 }, { "f10", D::kKeyboard, 0x44 }, { "f11", D::kKeyboard, 0x57 }, { "f12", D::kKeyboard, 0x58 },
+			{ "num0", D::kKeyboard, 0x52 }, { "num1", D::kKeyboard, 0x4F }, { "num2", D::kKeyboard, 0x50 }, { "num3", D::kKeyboard, 0x51 },
+			{ "num4", D::kKeyboard, 0x4B }, { "num5", D::kKeyboard, 0x4C }, { "num6", D::kKeyboard, 0x4D }, { "num7", D::kKeyboard, 0x47 },
+			{ "num8", D::kKeyboard, 0x48 }, { "num9", D::kKeyboard, 0x49 }, { "numplus", D::kKeyboard, 0x4E }, { "numminus", D::kKeyboard, 0x4A },
+			{ "nummultiply", D::kKeyboard, 0x37 }, { "numdivide", D::kKeyboard, 0xB5 }, { "numperiod", D::kKeyboard, 0x53 },
+			{ "numenter", D::kKeyboard, 0x9C }, { "rightctrl", D::kKeyboard, 0x9D }, { "rightalt", D::kKeyboard, 0xB8 },
+			{ "home", D::kKeyboard, 0xC7 }, { "up", D::kKeyboard, 0xC8 }, { "pageup", D::kKeyboard, 0xC9 }, { "left", D::kKeyboard, 0xCB },
+			{ "right", D::kKeyboard, 0xCD }, { "end", D::kKeyboard, 0xCF }, { "down", D::kKeyboard, 0xD0 }, { "pagedown", D::kKeyboard, 0xD1 },
+			{ "insert", D::kKeyboard, 0xD2 }, { "delete", D::kKeyboard, 0xD3 },
+			// mouse: the wheel is left out (it cannot be held)
+			{ "mouse1", D::kMouse, 0 }, { "mouse2", D::kMouse, 1 }, { "mouse3", D::kMouse, 2 }, { "mouse4", D::kMouse, 3 },
+			{ "mouse5", D::kMouse, 4 }, { "mouse6", D::kMouse, 5 }, { "mouse7", D::kMouse, 6 }, { "mouse8", D::kMouse, 7 },
+			// gamepad: CommonLibSSE NG BSWin32GamepadDevice::Keys
+			{ "gamepadup", D::kGamepad, 0x0001 }, { "gamepaddown", D::kGamepad, 0x0002 }, { "gamepadleft", D::kGamepad, 0x0004 },
+			{ "gamepadright", D::kGamepad, 0x0008 }, { "gamepadstart", D::kGamepad, 0x0010 }, { "gamepadback", D::kGamepad, 0x0020 },
+			{ "gamepadls", D::kGamepad, 0x0040 }, { "gamepadrs", D::kGamepad, 0x0080 }, { "gamepadlb", D::kGamepad, 0x0100 },
+			{ "gamepadrb", D::kGamepad, 0x0200 }, { "gamepadlt", D::kGamepad, 0x0009 }, { "gamepadrt", D::kGamepad, 0x000A },
+			{ "gamepada", D::kGamepad, 0x1000 }, { "gamepadb", D::kGamepad, 0x2000 }, { "gamepadx", D::kGamepad, 0x4000 },
+			{ "gamepady", D::kGamepad, 0x8000 },
+		};
+		const auto key = KeyText(a_text);
+		for (const auto& n : names) {
+			if (n.name == key) {
+				g_key = { true, n.device, n.code, a_text };
+				return true;
+			}
+		}
+		return false;
+	}
 
 	void LoadSettings()
 	{
@@ -76,8 +165,17 @@ namespace
 		g_set.notify = ini.GetBoolValue("General", "bNotify", true);
 		g_set.drawAfter = ini.GetBoolValue("General", "bDrawAfter", true);
 		g_set.lookUpDegrees = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fLookUpDegrees", 25.0)), 5.0f, 85.0f);
-		logger::info("settings: hold {} s, pick-up range {}, notifications {}, draw after {}, looking up from {} degrees", g_set.holdSeconds,
-			g_set.pickUpRange, g_set.notify, g_set.drawAfter, g_set.lookUpDegrees);
+		g_set.instantOnlyInCombat = ini.GetBoolValue("General", "bInstantOnlyInCombat", false);
+		logger::info("settings: hold {} s, pick-up range {}, notifications {}, draw after {}, looking up from {} degrees, at once only in combat {}",
+			g_set.holdSeconds, g_set.pickUpRange, g_set.notify, g_set.drawAfter, g_set.lookUpDegrees, g_set.instantOnlyInCombat);
+		const std::string key = ini.GetValue("General", "sHotkey", "");
+		if (KeyText(key).empty()) {
+			logger::info("hotkey: the game's Ready Weapon key");
+		} else if (ParseHotkey(key)) {
+			logger::info("hotkey: {} (device {}, code 0x{:X}); the Ready Weapon key is left to the game", key, static_cast<int>(g_key.device), g_key.code);
+		} else {
+			logger::error("hotkey: '{}' is not a key name Rearm knows (the names are in Rearm.ini): the game's Ready Weapon key is used", key);
+		}
 	}
 
 	// ---------------------------------------------------------------- the remembered loadout
@@ -732,6 +830,22 @@ namespace
 			*a_why = "in an OStim scene";
 			return false;
 		}
+		// an own hotkey has no meaning to the game, so menus that do not pause (and typing) are ruled out here
+		if (g_key.own) {
+			if (!cm) {
+				*a_why = "no control map";
+				return false;
+			}
+			const auto& rt = cm->GetRuntimeData();
+			if (rt.textEntryCount > 0) {
+				*a_why = "typing";
+				return false;
+			}
+			if (rt.contextPriorityStack.empty() || rt.contextPriorityStack.back() != RE::UserEvents::INPUT_CONTEXT_ID::kGameplay) {
+				*a_why = "a menu is open";
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -767,10 +881,10 @@ namespace
 	{
 		PickUpRemembered(p);
 		if (RememberedAvailable(p)) {
-			logger::info("R pressed with empty hands: the remembered loadout, at once");
+			logger::info("key pressed with empty hands: the remembered loadout, at once");
 			RearmRemembered(false);
 		} else {
-			logger::info("R pressed with empty hands: nothing remembered carried - by where you look, at once");
+			logger::info("key pressed with empty hands: nothing remembered carried - by where you look, at once");
 			Rearm(false);
 		}
 	}
@@ -893,7 +1007,7 @@ namespace
 		auto  inv = p->GetInventory();
 		auto* bow = BestBow(inv);
 		if (!bow) {
-			logger::info("R pressed looking up ({:.0f} deg): no bow carried - nothing changed", a_up);
+			logger::info("key pressed looking up ({:.0f} deg): no bow carried - nothing changed", a_up);
 			return false;
 		}
 		auto* arrows = BestArrows(inv);
@@ -901,7 +1015,7 @@ namespace
 			std::scoped_lock lk(g_lock);
 			g_quietUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 		}
-		logger::info("R pressed looking up ({:.0f} deg): bow and arrows at once - {} and {} (was: right {}, left {}, weapon state {})", a_up,
+		logger::info("key pressed looking up ({:.0f} deg): bow and arrows at once - {} and {} (was: right {}, left {}, weapon state {})", a_up,
 			NameOf(bow), arrows ? NameOf(arrows) : "no arrows", NameOf(p->GetEquippedObject(false)), NameOf(p->GetEquippedObject(true)),
 			static_cast<std::uint32_t>(p->AsActorState()->GetWeaponState()));
 		em->EquipObject(p, bow, nullptr, 1, dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kRightHandEquip), false, false, true, true);
@@ -924,7 +1038,7 @@ namespace
 			auto* ue = RE::UserEvents::GetSingleton();
 			for (auto* e = a_event ? *a_event : nullptr; e; e = e->next) {
 				auto* b = e->AsButtonEvent();
-				if (!b || !ue || b->QUserEvent() != ue->readyWeapon) {
+				if (!b || !ue || !IsOurKey(b, ue)) {
 					continue;
 				}
 				auto* p = RE::PlayerCharacter::GetSingleton();
@@ -940,13 +1054,17 @@ namespace
 				} else if (b->IsDown()) {
 					fired_ = false;
 					checkOnRelease_ = false;
+					// version 6: out of combat the press is the game's own R only; the hold below still rearms
+					if (g_set.instantOnlyInCombat && !p->IsInCombat()) {
+						continue;
+					}
 					// version 5: looking up - the bow at once, whatever is in the hands (a bow or crossbow in hand: as always)
 					if (!BowInHand(p)) {
 						const float up = LookUpDegrees(p);
 						if (up >= g_set.lookUpDegrees) {
 							const char* why = "";
 							if (!CanRearmNow(p, &why)) {
-								logger::info("R pressed looking up ({:.0f} deg): not now ({})", up, why);
+								logger::info("key pressed looking up ({:.0f} deg): not now ({})", up, why);
 								fired_ = true;
 								continue;
 							}
@@ -964,20 +1082,20 @@ namespace
 							RearmInstant(p);
 							if (!HandsEmpty(p)) {
 								checkOnRelease_ = true;
-								DrawIfNotOut(true);
+								DrawIfNotOut(!g_key.own);  // (the game draws nothing on an own hotkey)
 							}
 						} else {
-							logger::info("R pressed with empty hands: not now ({})", why);
+							logger::info("key pressed with empty hands: not now ({})", why);
 						}
 					}
 				} else if (b->IsHeld() && !fired_ && b->HeldDuration() >= g_set.holdSeconds) {
 					fired_ = true;
 					const char* why = "";
 					if (CanRearmNow(p, &why)) {
-						logger::info("Ready Weapon held {:.1f} s: rearming", b->HeldDuration());
+						logger::info("key held {:.1f} s: rearming", b->HeldDuration());
 						Rearm();
 					} else {
-						logger::info("Ready Weapon held {:.1f} s: not now ({})", b->HeldDuration(), why);
+						logger::info("key held {:.1f} s: not now ({})", b->HeldDuration(), why);
 					}
 				}
 			}
@@ -985,6 +1103,11 @@ namespace
 		}
 
 	private:
+		static bool IsOurKey(const RE::ButtonEvent* a_b, const RE::UserEvents* a_ue)
+		{
+			return g_key.own ? a_b->GetDevice() == g_key.device && a_b->GetIDCode() == g_key.code : a_b->QUserEvent() == a_ue->readyWeapon;
+		}
+
 		bool fired_ = false;
 		bool checkOnRelease_ = false;
 	} g_inputSink;
@@ -1080,7 +1203,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("Rearm 5 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("Rearm 6 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	auto* ser = SKSE::GetSerializationInterface();
 	ser->SetUniqueID('RARM');

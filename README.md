@@ -50,6 +50,16 @@ cmake --build build --config Release
 
 The DLL ends up in `build\Release\`.
 
+## Releasing
+
+Releases are uploaded to Nexus (mod 206214, main file "Quick Draw Rearm") by `.github/workflows/nexus-upload.yml`. Nothing is built on GitHub: the zip is the one built on Tony's PC.
+
+1. Put the new version number (whole numbers: 6, 7, ...) in `VERSION`.
+2. Add `dist/QuickDrawRearm-<N>.zip` (SKSE/Plugins/Rearm.dll, SKSE/Plugins/Rearm.ini, Rearm_GPL-3.0.txt) and `dist/QuickDrawRearm-<N>-changelog.txt`.
+3. Push to main. The workflow makes the GitHub release `v<N>` and uploads the zip to Nexus as the new version of the main file. A version that already has a GitHub release is skipped, so nothing is uploaded twice (version 5 was uploaded by hand; the first automatic upload is 6). Needs the `NEXUSMODS_API_KEY` secret in the `nexus` environment; without it the run stops with a notice.
+
+Manual fallback: Actions tab -> "Upload to Nexus Mods" -> Run workflow.
+
 ## Author
 
 tonycubed2

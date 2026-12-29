@@ -1,0 +1,4 @@
+Version 5
+- Look up and press R: your best bow and your best arrows are equipped at once, whatever is in your hands (sword, spells, shield or nothing), and the bow is drawn, so you can shoot flying enemies right away. Never Mephala's arrows or "Last Chance" arrows.
+- With a bow or crossbow already in your hand, R draws and sheathes as always and nothing is swapped.
+- New INI setting: fLookUpDegrees (default 25), how far above level the view must point to count as looking up.

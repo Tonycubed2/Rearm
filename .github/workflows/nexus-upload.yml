@@ -1,0 +1,115 @@
+name: Upload to Nexus Mods
+
+# Runs by itself on a push to main that adds or changes a release zip or the VERSION file: the version is read from
+# VERSION, the zip is dist/QuickDrawRearm-<version>.zip (built on Tony's PC, nothing is built here), and the changelog
+# is dist/QuickDrawRearm-<version>-changelog.txt (one line per entry).
+# Manual fallback: Actions tab -> "Upload to Nexus Mods" -> Run workflow.
+#
+# Needs, in the "nexus" environment (Settings -> Environments -> nexus):
+#   secret   NEXUSMODS_API_KEY  - personal API key from nexusmods.com/settings/api-keys
+#   variable NEXUSMODS_FILE_ID  - optional; default 8743287 (main file "Quick Draw Rearm", mod 206214)
+#   variable NEXUSMODS_MOD_ID   - optional; default 7318624478598 (Unique Mod ID)
+# Until those exist the run stops early with a notice (the first upload of a new mod page is done on the website).
+# A version that already has a GitHub release v<version> is skipped. Versions up to 5 were uploaded to Nexus by hand
+# (no GitHub release), so a push is skipped for them too; the first automatic upload is version 6.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dist/QuickDrawRearm-*.zip"
+      - "VERSION"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (e.g. 6): uploads dist/QuickDrawRearm-<version>.zip"
+        required: true
+      changelog:
+        description: "Changelog text (plain text; use ' | ' to separate lines)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    environment: nexus
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Version, changelog and settings
+        id: in
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_CHANGELOG: ${{ inputs.changelog }}
+          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+          FILE_ID: ${{ vars.NEXUSMODS_FILE_ID || '8743287' }}
+          MOD_ID: ${{ vars.NEXUSMODS_MOD_ID || '7318624478598' }}
+        run: |
+          if [ -n "$IN_VERSION" ]; then
+            version="$IN_VERSION"; text="$(printf '%s\n' "$IN_CHANGELOG" | sed 's/ | /\n/g')"
+          else
+            version="$(tr -d ' \r\n' < VERSION)"
+            log="dist/QuickDrawRearm-$version-changelog.txt"
+            text=""; if [ -f "$log" ]; then text="$(tr -d '\r' < "$log")"; fi
+          fi
+          skip=false
+          if [ "$HAS_KEY" != "true" ] || [ -z "$FILE_ID" ] || [ -z "$MOD_ID" ]; then
+            echo "::notice::Nexus settings not set yet (NEXUSMODS_API_KEY, NEXUSMODS_FILE_ID, NEXUSMODS_MOD_ID in the nexus environment) - not uploading"
+            skip=true
+          elif [ -z "$IN_VERSION" ] && [[ "$version" =~ ^[0-9]+$ ]] && [ "$version" -le 5 ]; then
+            echo "Version $version was uploaded to Nexus by hand - nothing to do"; skip=true
+          elif [ -z "$IN_VERSION" ] && gh release view "v$version" > /dev/null 2>&1; then
+            echo "v$version is already released - nothing to do"; skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          { echo "text<<CHANGELOG_EOF"; printf '%s\n' "$text"; echo "CHANGELOG_EOF"; } >> "$GITHUB_OUTPUT"
+
+      - name: Make sure the zip is there and complete
+        if: steps.in.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.in.outputs.version }}
+        run: |
+          zip="dist/QuickDrawRearm-$VERSION.zip"
+          if [ ! -f "$zip" ]; then echo "::error::$zip is not in the repository"; exit 1; fi
+          unzip -l "$zip"
+          for f in SKSE/Plugins/Rearm.dll SKSE/Plugins/Rearm.ini Rearm_GPL-3.0.txt; do
+            if ! unzip -l "$zip" "$f" > /dev/null; then echo "::error::MISSING $f in $zip - not uploading"; exit 1; fi
+          done
+          cp "$zip" QuickDrawRearm.zip
+
+      - name: Create the GitHub release
+        if: steps.in.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.in.outputs.version }}
+          NOTES: ${{ steps.in.outputs.text }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists, leaving it as it is"
+          else
+            printf '%s\n' "${NOTES:-Quick Draw Rearm $VERSION}" > notes.txt
+            gh release create "$tag" "dist/QuickDrawRearm-$VERSION.zip" --target "$GITHUB_SHA" --title "Quick Draw Rearm $VERSION" --notes-file notes.txt
+          fi
+
+      - name: Upload to Nexus Mods
+        if: steps.in.outputs.skip != 'true'
+        uses: Nexus-Mods/upload-action@main
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUSMODS_FILE_ID || '8743287' }}
+          filename: QuickDrawRearm.zip
+          display_name: Quick Draw Rearm
+          version: ${{ steps.in.outputs.version }}
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID || '7318624478598' }}
+          changelog: ${{ steps.in.outputs.text }}
+          update_mod_version: true

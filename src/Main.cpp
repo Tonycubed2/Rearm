@@ -322,7 +322,8 @@ namespace
 	}
 
 	// the extra data list of the copy that matches the remembered one best (same enchantment, then same tempering)
-	RE::ExtraDataList* BestCopy(RE::InventoryEntryData* a_entry, const Hand& a_hand)
+	// a_notWorn (version 7): two of the same weapon - the copy that is in the other hand already is not the one to take
+	RE::ExtraDataList* BestCopy(RE::InventoryEntryData* a_entry, const Hand& a_hand, bool a_notWorn = false)
 	{
 		if (!a_entry || !a_entry->extraLists) {
 			return nullptr;
@@ -330,7 +331,7 @@ namespace
 		RE::ExtraDataList* best = nullptr;
 		int                bestScore = -1;
 		for (auto* xl : *a_entry->extraLists) {
-			if (!xl) {
+			if (!xl || (a_notWorn && (xl->HasType(RE::ExtraDataType::kWorn) || xl->HasType(RE::ExtraDataType::kWornLeft)))) {
 				continue;
 			}
 			int score = 0;
@@ -510,7 +511,8 @@ namespace
 				return;
 			}
 			auto* slot = a_left ? leftSlot : rightSlot;
-			if (auto* spell = form->As<RE::SpellItem>()) {
+			// (a scroll is a SpellItem too, but it is carried: the sets of version 7 can hold one)
+			if (auto* spell = a_exact && form->Is(RE::FormType::Scroll) ? nullptr : form->As<RE::SpellItem>()) {
 				if (p->HasSpell(spell)) {
 					if (p->GetEquippedObject(a_left) != spell) {
 						em->EquipSpell(p, spell, slot);
@@ -539,7 +541,7 @@ namespace
 				entry = nullptr;
 			}
 			if (entry) {
-				em->EquipObject(p, obj, BestCopy(entry, h), 1, IsShield(obj) ? nullptr : slot, false, false, true, true);
+				em->EquipObject(p, obj, BestCopy(entry, h, a_exact && count >= 2), 1, IsShield(obj) ? nullptr : slot, false, false, true, true);
 				done.push_back(NameOf(obj));
 				if (!a_left) {
 					rightUsed = obj;
@@ -1115,6 +1117,7 @@ namespace
 		RE::FormID        actor = 0;  // who had it (the player: 0x14)
 		Clock::time_point when{};
 		bool              confirmed = false;  // it came out of a hand (not just out of the bags)
+		bool              left = false;  // seen in the left hand (followers: goes back there)
 	};
 	struct Unequip
 	{
@@ -1150,6 +1153,9 @@ namespace
 		bool                   history = false;  // read the hands once they have settled
 		Clock::time_point      historyAt{};
 		bool                   ours = false;  // Rearm equipped something: that is not a new choice of the player
+		bool                   oursRead = false;  // what Rearm put in the hands: anything else later is the player's choice
+		Clock::time_point      oursAt{};
+		RE::FormID             oursRight = 0, oursLeft = 0;
 		Clock::time_point      menuClosed{};
 	} g_e;
 
@@ -1298,8 +1304,36 @@ namespace
 		{
 			std::scoped_lock lk(g_lock);
 			g_e.ours = true;
+			g_e.oursRead = false;
+			g_e.oursAt = Clock::now() + 120ms;
 		}
 		MarkHistory();  // clears it again once the hands have settled, also when nothing had to be equipped
+	}
+
+	// the hands have settled (or are about to be changed): a new choice of the player becomes the newest set. What Rearm
+	// equipped itself is none, but a weapon picked right after it is (a hand holds something Rearm did not put there)
+	void SettleHistory(RE::PlayerCharacter* p)
+	{
+		auto*      right = p->GetEquippedObject(false);
+		auto*      left = p->GetEquippedObject(true);
+		const auto r = right ? right->GetFormID() : 0;
+		const auto l = left ? left->GetFormID() : 0;
+		bool       look = false;
+		{
+			std::scoped_lock lk(g_lock);
+			if (!g_e.history) {
+				return;
+			}
+			look = !g_e.ours || (g_e.oursRead && ((r && r != g_e.oursRight) || (l && l != g_e.oursLeft)));
+			g_e.history = g_e.ours = false;
+		}
+		if (look && !ItemMenuOpen()) {
+			RecordSet(p);
+			// also the last loadout; not when only a shield is left (its weapon was just knocked away)
+			if (g_set.enhanced && KindOf(right, left) != Kind::kNone) {
+				Snapshot();
+			}
+		}
 	}
 
 	// ---------------------------------------------------------------- weapons knocked out of a hand
@@ -1360,7 +1394,9 @@ namespace
 			} else if (gone) {
 				logger::info("{} {:08X} knocked away: no longer there", NameOf(a_obj), l.ref);
 			}
-			if (got || gone) {
+			{
+				// fetched, gone, or the game would not hand it over: forgotten in every case, or each tap would try again
+				// instead of switching
 				std::scoped_lock lk(g_lock);
 				std::erase_if(g_e.lost, [&](const Lost& x) { return x.ref == l.ref; });
 			}
@@ -1485,7 +1521,8 @@ namespace
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			const bool held = a->GetEquippedObject(false) == base || a->GetEquippedObject(true) == base;
-			Lost       l{ ref, e->baseObj, e->oldContainer, now, false };
+			const bool inLeft = held && a->GetEquippedObject(false) != base;
+			Lost       l{ ref, e->baseObj, e->oldContainer, now, false, inLeft };
 			{
 				std::scoped_lock lk(g_lock);
 				if (held || std::ranges::any_of(g_e.unequips, [&](const Unequip& u) { return u.actor == l.actor && u.base == l.base && now - u.when < 1s; })) {
@@ -1626,6 +1663,7 @@ namespace
 
 	void DoCycle(RE::PlayerCharacter* p, int a_taps)
 	{
+		SettleHistory(p);  // a weapon picked a moment ago is remembered before it is swapped away
 		if (LostFromLoadout(p)) {
 			logger::info("tap: the weapon that was knocked away first");
 			RestoreLast(p);
@@ -1714,9 +1752,11 @@ namespace
 			ours = !BeastForm() && !press.empty && !up;
 			std::scoped_lock lk(g_lock);
 			g_e.drawWatch = false;
-			g_e.tapsUntil = Clock::time_point::max();  // a second tap in the making: decided on the release
+			// a second tap in the making: decided on the release. Not for ever: the release can get lost in a menu
+			g_e.tapsUntil = Clock::now() + Ms(g_set.sheatheSeconds + 0.5f);
 			if (!ours || !press.takes) {
 				g_e.taps = 0;
+				g_e.cycle = 0;  // a switch still waiting for free hands would undo what this press does
 			}
 			return ours;
 		}
@@ -1803,8 +1843,8 @@ namespace
 				auto* dom = RE::BGSDefaultObjectManager::GetSingleton();
 				if (CountOf(a, obj) > before && em && dom) {
 					auto  inv = a->GetInventory();
-					auto* slot = IsShield(obj) ? nullptr : dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kRightHandEquip);
-					em->EquipObject(a, obj, BestCopy(Entry(inv, obj), h), 1, slot, false, false, true, true);
+					auto* slot = IsShield(obj) ? nullptr : dom->GetObject<RE::BGSEquipSlot>(l.left ? RE::DEFAULT_OBJECT::kLeftHandEquip : RE::DEFAULT_OBJECT::kRightHandEquip);
+					em->EquipObject(a, obj, BestCopy(Entry(inv, obj), h, before > 0), 1, slot, false, false, true, true);
 					const std::string msg = std::string(a->GetDisplayFullName()) + " has " + NameOf(obj) + " back";
 					logger::info("{}", msg);
 					if (g_set.notify) {
@@ -1821,6 +1861,7 @@ namespace
 
 	// ---------------------------------------------------------------- what has to wait a moment
 	std::atomic<bool> g_ticking{ false };
+	std::atomic<std::uint32_t> g_tickRun{ 0 };  // a newer clock ends an older one that has not noticed its end yet
 	std::atomic<bool> g_tickQueued{ false };
 
 	// true: there is more to wait for
@@ -1839,7 +1880,7 @@ namespace
 			{
 				std::scoped_lock lk(g_lock);
 				if (g_e.taps && now >= g_e.tapsUntil) {
-					g_e.cycle = g_e.taps;
+					g_e.cycle += g_e.taps;  // on top of taps still waiting for free hands
 					g_e.cycleUntil = now + 1500ms;
 					g_e.taps = 0;
 				}
@@ -1885,20 +1926,22 @@ namespace
 			}
 			GiveBack();
 
-			bool look = false;
+			bool settled = false;
 			{
 				std::scoped_lock lk(g_lock);
 				std::erase_if(g_e.waiting, [&](const Lost& l) { return now - l.when > 1s; });
-				if (g_e.history && now >= g_e.historyAt && now >= g_quietUntil) {
-					look = !g_e.ours;
-					g_e.history = g_e.ours = false;
+				if (g_e.ours && !g_e.oursRead && now >= g_e.oursAt) {
+					auto* right = p->GetEquippedObject(false);
+					auto* left = p->GetEquippedObject(true);
+					g_e.oursRight = right ? right->GetFormID() : 0;
+					g_e.oursLeft = left ? left->GetFormID() : 0;
+					g_e.oursRead = true;
 				}
+				// after an equip of ours the hands are watched for as long as Rearm ignores equips (g_quietUntil)
+				settled = g_e.history && now >= g_e.historyAt && (!g_e.ours || now >= g_quietUntil);
 			}
-			if (look && !ItemMenuOpen()) {
-				RecordSet(p);
-				if (g_set.enhanced) {
-					Snapshot();  // a choice made right after one of our swaps counts as the last loadout too
-				}
+			if (settled) {
+				SettleHistory(p);
 			}
 		}
 		std::scoped_lock lk(g_lock);
@@ -1911,8 +1954,9 @@ namespace
 		if (g_ticking.exchange(true)) {
 			return;
 		}
-		std::thread([] {
-			while (g_ticking) {
+		const auto run = ++g_tickRun;
+		std::thread([run] {
+			while (g_ticking && g_tickRun == run) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(30));
 				if (g_tickQueued.exchange(true)) {
 					continue;  // the last one has not run yet (loading screen)

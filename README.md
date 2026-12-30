@@ -60,7 +60,6 @@ Not included: throwing weapons of other mods, unless they are made as bows or cr
 | fLookUpDegrees | 25 | how far above level (degrees) the view must point to count as looking up |
 | bInstantOnlyInCombat | 0 | 1 = pressing R equips at once only in combat; out of combat a tap of R is the game's own (empty hands stay empty). Holding R still rearms at any time |
 | sHotkey | (empty) | the key the mod uses, by name (G, F5, Mouse4, GamepadLB, ...; the names are in the INI). Empty = the game's Ready Weapon key. With a key here, the Ready Weapon key works as in the normal game |
-
 | bEnhancedMode | 0 | 1 = Enhanced Mode (above) |
 | fSheatheSeconds | 1.0 | Enhanced Mode: how long to hold the key to put the weapons away |
 | fDoubleTapSeconds | 0.25 | Enhanced Mode: how long a tap waits for a second one |

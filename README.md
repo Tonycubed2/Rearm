@@ -20,6 +20,33 @@ An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **press the Rea
 - **Picks the right copy** of an item when you carry several: the one with the same enchantment and tempering.
 - A short notice tells you what was equipped, what was replaced and what could not be found.
 
+## Enhanced Mode (version 7, off by default)
+
+Turn it on in game: **F1 > Quick Draw Rearm > Settings > Enhanced Mode** (needs SKSE Menu Framework), or `bEnhancedMode=1` in Rearm.ini. Off, the mod works exactly as version 6.
+
+It remembers your **last 5 weapon sets**: both hands and the ammo, kept in your save. In combat:
+
+| The key (R) | What happens |
+|---|---|
+| Tap, weapons put away | they are drawn, as always |
+| Tap, weapons out | your last set of the next kind: melee > ranged > magic > melee ... |
+| Double tap | skips one kind |
+| Hold 1 second | weapons away (also out of combat) |
+| Tap or hold with empty hands | rearms you, as above |
+| Look up and tap | bow and arrows at once, as above |
+
+- Out of combat a tap of R is the game's own.
+- A kind you have not used yet, or no longer carry, is skipped. The last bow set or spell set is never pushed out by five swords.
+- A weapon with a spell in the other hand counts as melee, a staff as magic.
+- The weapon of the last set is gone: the set before it of the same kind, then the best weapon of the same type.
+- **Knocked out of your hand?** The mod follows that very weapon and R brings it back from any distance, also when it fell through the floor, as long as the game still keeps it. Weapons you drop, sell or store yourself stay where you put them, and so do stolen ones.
+- Each switch waits a quarter of a second for a second tap (adjustable).
+- While a bow is being drawn, R lowers it, as in the normal game.
+
+**Followers get a disarmed weapon back** is a separate checkbox (bFollowerWeapons, off by default): about 3 seconds after a follower is disarmed the weapon is back in the hand.
+
+Not included: throwing weapons of other mods, unless they are made as bows or crossbows.
+
 ## Settings
 
 `Data\SKSE\Plugins\Rearm.ini`:
@@ -34,12 +61,20 @@ An SKSE plugin for Skyrim Special Edition / Anniversary Edition: **press the Rea
 | bInstantOnlyInCombat | 0 | 1 = pressing R equips at once only in combat; out of combat a tap of R is the game's own (empty hands stay empty). Holding R still rearms at any time |
 | sHotkey | (empty) | the key the mod uses, by name (G, F5, Mouse4, GamepadLB, ...; the names are in the INI). Empty = the game's Ready Weapon key. With a key here, the Ready Weapon key works as in the normal game |
 
+| bEnhancedMode | 0 | 1 = Enhanced Mode (above) |
+| fSheatheSeconds | 1.0 | Enhanced Mode: how long to hold the key to put the weapons away |
+| fDoubleTapSeconds | 0.25 | Enhanced Mode: how long a tap waits for a second one |
+| bFollowerWeapons | 0 | 1 = followers get a disarmed weapon back |
+
+All of them except sHotkey can be changed in game: F1 > Quick Draw Rearm > Settings.
+
 By default the key is the game's own Ready Weapon key, so a remapped key works too.
 
 ## Requirements
 
 - SKSE64
 - Address Library for SKSE Plugins
+- Optional: SKSE Menu Framework (the settings page in game; without it, use Rearm.ini)
 
 ## Building
 
@@ -57,7 +92,7 @@ The DLL ends up in `build\Release\`.
 Releases are uploaded to Nexus (mod 206214, main file "Quick Draw Rearm") by `.github/workflows/nexus-upload.yml`. Nothing is built on GitHub: the zip is the one built on Tony's PC.
 
 1. Put the new version number (whole numbers: 6, 7, ...) in `VERSION`.
-2. Add `dist/QuickDrawRearm-<N>.zip` (SKSE/Plugins/Rearm.dll, SKSE/Plugins/Rearm.ini, Rearm_GPL-3.0.txt) and `dist/QuickDrawRearm-<N>-changelog.txt`.
+2. Add `dist/QuickDrawRearm-<N>.zip` (SKSE/Plugins/Rearm.dll, SKSE/Plugins/Rearm.ini, Rearm_GPL-3.0.txt, THIRD-PARTY-NOTICES.txt) and `dist/QuickDrawRearm-<N>-changelog.txt`.
 3. Push to main. The workflow makes the GitHub release `v<N>` and uploads the zip to Nexus as the new version of the main file. A version that already has a GitHub release is skipped, so nothing is uploaded twice (version 5 was uploaded by hand; the first automatic upload is 6). Needs the `NEXUSMODS_API_KEY` secret in the `nexus` environment; without it the run stops with a notice.
 
 Manual fallback: Actions tab -> "Upload to Nexus Mods" -> Run workflow.

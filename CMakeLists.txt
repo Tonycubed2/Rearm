@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Rearm VERSION 1.0.0 LANGUAGES CXX)
+project(Rearm VERSION 7.0.0 LANGUAGES CXX)
 
 if("${PROJECT_SOURCE_DIR}" STREQUAL "${PROJECT_BINARY_DIR}")
 	message(FATAL_ERROR "in-source builds are not allowed")
@@ -26,6 +26,8 @@ find_path(SIMPLEINI_INCLUDE_DIRS "SimpleIni.h")
 
 add_library(${PROJECT_NAME} SHARED
 	src/Main.cpp
+	src/Sets.h
+	src/SKSEMenuFramework.h
 	src/PCH.h
 )
 

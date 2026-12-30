@@ -1,0 +1,5 @@
+- New: Enhanced Mode (off by default). Turn it on in game: F1 > Quick Draw Rearm > Settings. Off, everything works as in version 6. Suggested by WallRockTree.
+- Enhanced Mode remembers your last 5 weapon sets (both hands and ammo, kept in your save). In combat with a weapon out, tap R to go to your last melee, ranged or magic set, one after the other. Double tap skips one. Hold R for 1 second to put the weapons away, even in combat.
+- Enhanced Mode follows a weapon that was knocked out of your hand. R brings that very weapon back from any distance, also when it fell through the floor, as long as the game still keeps it.
+- New: followers get a disarmed weapon back after about 3 seconds (separate checkbox, off by default).
+- New: settings page in game (optional, needs SKSE Menu Framework). Without it use Rearm.ini: bEnhancedMode, fSheatheSeconds, fDoubleTapSeconds, bFollowerWeapons.

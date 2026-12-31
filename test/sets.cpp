@@ -78,5 +78,34 @@ int main()
 		// broken or taken by a script
 		assert(!Stripped({ 1 }, { 1 }) && !Stripped({ 1, 2 }, { 1, 2 }) && Stripped({ 1, 5 }, { 1 }) && Stripped({ 1, 2, 3 }, { 1, 2, 3 }) && Stripped({ 1, 5, 6, 7 }, { 1 }));
 	}
+	// version 10: a set off the list
+	{
+		std::vector<Set> v{ S(kMelee, 1, 2), S(kRanged, 6), S(kMelee, 3), S(kMagic, 8), S(kMelee, 4) };
+		// which one is in the hands: the cursor beats the very copy, the copy beats the same items
+		auto fine = S(kMelee, 3); fine.l.right.enchant = 50; std::vector<Set> two{ S(kMelee, 3), fine };
+		assert(InHands(two, fine.l, nullptr) == 1 && InHands(two, S(kMelee, 3).l, &fine.l) == 1 && InHands(two, S(kMelee, 3).l, nullptr) == 0);
+		auto other = S(kMelee, 3); other.l.right.enchant = 51; assert(InHands(two, other.l, nullptr) == 0 && InHands(v, S(kMelee, 1).l, nullptr) == -1);
+		const auto stale = S(kRanged, 6); assert(InHands(v, S(kMelee, 3).l, &stale.l) == 2);  // the cursor is not what the hands hold
+		// the next tap goes to the one that came after it, also from the last place, then on in order
+		int gap = -1; Remove(v, 2, true, gap); assert(v.size() == 4 && gap == 2);
+		std::vector<bool> all(4, true);
+		assert(v[NextFromGap(all, gap, 1)].l.right.form == 8 && v[NextFromGap(all, gap, 2)].l.right.form == 4 && v[NextFromGap(all, gap, 3)].l.right.form == 1 && NextFromGap(all, gap, 5) == 2);
+		assert(NextFromGap({ true, true, false, true }, gap, 1) == 3 && NextFromGap({ false, false, false, false }, gap, 1) == -1);
+		Remove(v, 0, false, gap); assert(gap == 1 && v[NextFromGap({ true, true, true }, gap, 1)].l.right.form == 8);  // one before it went, too
+		Remove(v, 2, false, gap); assert(gap == 1 && v.size() == 2);
+		int last = -1; std::vector<Set> w{ S(kMelee, 1), S(kMelee, 2) }; Remove(w, 1, true, last); assert(NextFromGap({ true }, last, 1) == 0 && NextFromGap({ true }, last, 2) == 0);
+		// the only one of its type goes, too, and the last of all
+		std::vector<Set> b{ S(kRanged, 6) }; int g = -1; Remove(b, 0, true, g); assert(b.empty() && NextFromGap({}, g, 1) == -1);
+		// it stays off until one of its items is equipped again
+		std::vector<Barred> off; Bar(off, S(kMelee, 1, 2).l);
+		assert(IsBarred(off, S(kMelee, 1, 2).l) && !MayRecord(off, S(kMelee, 1, 2).l) && !MayRecord(off, S(kMelee, 1, 2).l) && off.size() == 1);
+		Chosen(off, 7); Chosen(off, 0); assert(!MayRecord(off, S(kMelee, 1, 2).l));
+		assert(MayRecord(off, S(kMelee, 1).l) && MayRecord(off, S(kMelee, 2, 1).l) && off.size() == 1);  // other sets with its items are free
+		Chosen(off, 2); assert(MayRecord(off, S(kMelee, 1, 2).l) && off.empty());
+		Bar(off, S(kMelee, 1, 2).l); Chosen(off, 1); assert(MayRecord(off, S(kMelee, 1, 9).l) && !MayRecord(off, S(kMelee, 1, 2).l));  // the item was for the other set
+		Chosen(off, 1); Bar(off, S(kMelee, 1, 2).l); assert(off.size() == 1 && !MayRecord(off, S(kMelee, 1, 2).l));  // taken off again
+		for (FormID i = 100; i < 200; ++i) Bar(off, S(kMelee, i).l);
+		assert(off.size() == kMaxBarred && IsBarred(off, S(kMelee, 199).l));
+	}
 	puts("all passed");
 }

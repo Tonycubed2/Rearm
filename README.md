@@ -35,7 +35,11 @@ It remembers your **last 5 weapon sets**: both hands and the ammo, kept in your 
 | Hold 1 second | weapons away (also out of combat) |
 | Tap or hold with empty hands | rearms you, as above |
 | Look up and tap | bow and arrows at once, as above |
+| **Hold Delete and tap** | takes the weapon set in your hands off the list, in and out of combat |
 
+- **Take a set off the list:** hold Delete (sRemoveKey) and tap the key, or press **Remove** beside the set on the settings page. A notice says what went and how many are left.
+  - The weapons stay in your hands. The next tap goes to the set that would have come next, and with empty hands R brings your most recent remaining set.
+  - It works for the only bow or spell set, too. The set comes back only when you equip it again yourself; menus, loading and the mod itself do not bring it back.
 - Out of combat a tap of R is the game's own, unless **Switch outside combat too** is ticked (bSwitchOutsideCombat, off by default): then it switches exactly as in combat. Not while you sit or lie.
 - Through the sets: the order stays the same while you switch. Equip something yourself and it becomes the first one. Sets you can no longer equip are skipped.
 - A weapon that breaks in a fight (Loot and Degradation, for example): what ends up in your hand then is not taken for a new set.
@@ -78,9 +82,10 @@ Not included: throwing weapons of other mods, unless they are made as bows or cr
 | bReplaceBroken | 1 | Enhanced Mode: 1 = a weapon or shield that breaks in your hand is replaced at once |
 | fSheatheSeconds | 1.0 | Enhanced Mode: how long to hold the key to put the weapons away |
 | fDoubleTapSeconds | 0.25 | Enhanced Mode: how long a tap waits for a second one |
+| sRemoveKey | Delete | Enhanced Mode: hold this key and tap the key to take the set in your hands off the list. Names as for sHotkey; empty = off |
 | bFollowerWeapons | 0 | 1 = followers get a disarmed weapon back |
 
-All of them except sHotkey can be changed in game: F1 > Quick Draw Rearm > Settings.
+All of them except sHotkey and sRemoveKey can be changed in game: F1 > Quick Draw Rearm > Settings.
 
 By default the key is the game's own Ready Weapon key, so a remapped key works too.
 

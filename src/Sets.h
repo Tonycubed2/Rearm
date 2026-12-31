@@ -125,6 +125,85 @@ namespace Sets
 		return at < others.size() ? others[at] : -1;
 	}
 
+	// version 10, sets the player took off the list
+	inline bool SameItems(const Loadout& a, const Loadout& b) { return a.right.form == b.right.form && a.left.form == b.left.form; }
+
+	// which set is in the hands: the one the last switch went to (a_cursor, when it is still what the hands hold), else the very
+	// copies, else the same items. -1: none
+	inline int InHands(const std::vector<Set>& a_sets, const Loadout& a_hands, const Loadout* a_cursor)
+	{
+		const auto find = [&](auto&& a_fits) {
+			const auto at = std::ranges::find_if(a_sets, a_fits);
+			return at == a_sets.end() ? -1 : static_cast<int>(at - a_sets.begin());
+		};
+		int i = a_cursor && SameItems(*a_cursor, a_hands) ? find([&](const Set& s) { return Same(s.l, *a_cursor); }) : -1;
+		i = i < 0 ? find([&](const Set& s) { return Same(s.l, a_hands); }) : i;
+		return i < 0 ? find([&](const Set& s) { return SameItems(s.l, a_hands); }) : i;
+	}
+
+	// a_gap: the place in the order of a set that was taken out while it was in the hands (-1: none); it is where the next tap goes on
+	inline void Remove(std::vector<Set>& a_sets, int a_at, bool a_inHands, int& a_gap)
+	{
+		a_sets.erase(a_sets.begin() + a_at);
+		if (a_inHands) {
+			a_gap = a_at;
+		} else if (a_gap > a_at) {
+			--a_gap;
+		}
+	}
+
+	// NextSet for hands that hold a set taken out at a_gap: the first tap goes to the set that came after it
+	inline int NextFromGap(const std::vector<bool>& a_usable, int a_gap, int a_taps)
+	{
+		std::vector<int> others;
+		const int n = static_cast<int>(a_usable.size());
+		for (int i = 0; i < n; ++i) {
+			const int k = (a_gap + i) % n;
+			if (a_usable[static_cast<std::size_t>(k)]) {
+				others.push_back(k);
+			}
+		}
+		return others.empty() || a_taps < 1 ? -1 : others[static_cast<std::size_t>(a_taps - 1) % others.size()];
+	}
+
+	struct Barred
+	{
+		Loadout l;
+		bool    chosen = false;  // the player equipped one of its items again
+	};
+	inline constexpr std::size_t kMaxBarred = 32;
+
+	inline bool IsBarred(const std::vector<Barred>& a_barred, const Loadout& a_hands)
+	{
+		return std::ranges::any_of(a_barred, [&](const Barred& b) { return !b.chosen && SameItems(b.l, a_hands); });
+	}
+	inline void Bar(std::vector<Barred>& a_barred, const Loadout& a_set)
+	{
+		std::erase_if(a_barred, [&](const Barred& b) { return SameItems(b.l, a_set); });
+		a_barred.insert(a_barred.begin(), { a_set, false });
+		if (a_barred.size() > kMaxBarred) {
+			a_barred.pop_back();
+		}
+	}
+	inline void Chosen(std::vector<Barred>& a_barred, FormID a_item)
+	{
+		for (auto& b : a_barred) {
+			b.chosen = b.chosen || (a_item && (b.l.right.form == a_item || b.l.left.form == a_item));
+		}
+	}
+	// the hands are about to become the newest set. false: that set was taken off the list and not chosen again
+	inline bool MayRecord(std::vector<Barred>& a_barred, const Loadout& a_hands)
+	{
+		if (IsBarred(a_barred, a_hands)) {
+			return false;
+		}
+		std::erase_if(a_barred, [&](const Barred& b) { return SameItems(b.l, a_hands); });
+		for (auto& b : a_barred) {
+			b.chosen = false;  // it was for this set
+		}
+		return true;
+	}
+
 	// version 9: what takes the place of a weapon that broke
 	enum class Type : std::uint32_t
 	{

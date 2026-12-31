@@ -2,6 +2,7 @@
 
 // Enhanced Mode (version 7): the last weapon sets and which one a tap goes to. No game calls in here.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -123,6 +124,108 @@ namespace Sets
 		const std::size_t at = static_cast<std::size_t>(a_taps - 1) % (others.size() + (here ? 1 : 0));
 		return at < others.size() ? others[at] : -1;
 	}
+
+	// version 9: what takes the place of a weapon that broke
+	enum class Type : std::uint32_t
+	{
+		kSword,
+		kDagger,
+		kAxe,
+		kMace,
+		kGreatsword,
+		kBattleaxe,
+		kWarhammer,
+		kBow,
+		kCrossbow,
+		kOther  // staffs, fists: nothing takes their place
+	};
+	inline bool OneHand(Type t) { return t <= Type::kMace; }
+	inline bool TwoHand(Type t) { return t >= Type::kGreatsword && t <= Type::kWarhammer; }
+	inline bool Shoots(Type t) { return t == Type::kBow || t == Type::kCrossbow; }
+
+	struct Candidate
+	{
+		FormID form = 0;
+		Type   type = Type::kOther;
+		float  damage = 0.0f;
+		int    count = 0;  // carried
+		bool   ammo = true;  // bow, crossbow: something to shoot is carried
+	};
+	enum class Pick
+	{
+		kNone,
+		kSame,  // another copy of the very weapon
+		kType,  // the same type of weapon
+		kHands,  // as many hands (bow: crossbow, crossbow: bow)
+		kMelee  // whatever melee weapon there is
+	};
+
+	// a_other: what the other hand keeps (0: nothing, a two-handed weapon fits). a_left: the hand to fill. a_melee: when nothing of
+	// that kind is left, any melee weapon will do
+	inline Pick Replace(const std::vector<Candidate>& a_bags, Type a_type, FormID a_broken, FormID a_other, bool a_left, bool a_melee, std::size_t& a_out)
+	{
+		const auto best = [&](auto&& a_fits) {
+			std::size_t at = a_bags.size();
+			for (std::size_t i = 0; i < a_bags.size(); ++i) {
+				const auto& x = a_bags[i];
+				// the one copy that is in the other hand stays there; a two-handed weapon needs both hands
+				if (x.count < (a_other && x.form == a_other ? 2 : 1) || !x.ammo || (!OneHand(x.type) && (a_left || a_other)) || !a_fits(x)) {
+					continue;
+				}
+				if (at == a_bags.size() || x.damage > a_bags[at].damage) {
+					at = i;
+				}
+			}
+			a_out = at;
+			return at < a_bags.size();
+		};
+		if (a_type == Type::kOther) {
+			return Pick::kNone;
+		}
+		if (best([&](const Candidate& x) { return x.form == a_broken; })) {
+			return Pick::kSame;
+		}
+		if (best([&](const Candidate& x) { return x.type == a_type; })) {
+			return Pick::kType;
+		}
+		if (best([&](const Candidate& x) {
+				return OneHand(a_type) ? OneHand(x.type) : TwoHand(a_type) ? TwoHand(x.type) : Shoots(x.type);
+			})) {
+			return Pick::kHands;
+		}
+		if (a_melee && best([](const Candidate& x) { return OneHand(x.type) || TwoHand(x.type); })) {
+			return Pick::kMelee;
+		}
+		return Pick::kNone;
+	}
+
+	// the last bow broke: the sets of that kind that cannot be used any more are forgotten. Returns how many
+	inline std::size_t Forget(std::vector<Set>& a_sets, Kind a_kind, const std::function<bool(const Set&)>& a_usable)
+	{
+		return std::erase_if(a_sets, [&](const Set& s) { return s.kind == a_kind && !a_usable(s); });
+	}
+
+	// the set of the broken weapon becomes the set with the new one, in the same place (once, and not for another kind)
+	// compared by the items alone: the broken one is no longer there to read its enchantment from
+	inline bool ReplaceSet(std::vector<Set>& a_sets, const Loadout& a_was, const Set& a_new)
+	{
+		for (std::size_t i = 0; i < a_sets.size(); ++i) {
+			if (a_sets[i].l.right.form == a_was.right.form && a_sets[i].l.left.form == a_was.left.form && a_sets[i].kind == a_new.kind) {
+				a_sets[i] = a_new;
+				std::size_t at = 0;
+				std::erase_if(a_sets, [&](const Set& s) { return at++ != i && Same(s.l, a_new.l); });  // it had one like that already
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// did a weapon break, or is a script emptying the bags? a_gone: what left the bags in that moment, a_held: what of it was in the hands
+	inline bool Stripped(const std::vector<FormID>& a_gone, const std::vector<FormID>& a_held)
+	{
+		return a_gone.size() >= 3 || std::ranges::any_of(a_gone, [&](FormID f) { return std::ranges::find(a_held, f) == a_held.end(); });
+	}
+
 
 	// where a_taps taps go from a_now: melee > ranged > magic > melee ..., kinds that are not available skipped.
 	// Two taps skip one kind; with only one other kind they go there too. kNone: stay

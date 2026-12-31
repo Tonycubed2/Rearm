@@ -36,9 +36,17 @@ It remembers your **last 5 weapon sets**: both hands and the ammo, kept in your 
 | Tap or hold with empty hands | rearms you, as above |
 | Look up and tap | bow and arrows at once, as above |
 
-- Out of combat a tap of R is the game's own.
+- Out of combat a tap of R is the game's own, unless **Switch outside combat too** is ticked (bSwitchOutsideCombat, off by default): then it switches exactly as in combat. Not while you sit or lie.
 - Through the sets: the order stays the same while you switch. Equip something yourself and it becomes the first one. Sets you can no longer equip are skipped.
 - A weapon that breaks in a fight (Loot and Degradation, for example): what ends up in your hand then is not taken for a new set.
+- **A weapon or shield that breaks in your hand is replaced at once**, without a key, in and out of combat (bReplaceBroken, on by default within Enhanced Mode). In the same hand, drawn again if it was drawn, the other hand stays as it is:
+  1. another copy of the same weapon;
+  2. the best of the same type (a sword for a sword, a mace for a mace; damage as your inventory shows it);
+  3. the best with as many hands (sword, dagger, axe, mace; or greatsword, battleaxe, warhammer);
+  4. the best melee weapon that fits. A shield: your best other shield.
+  - A bow or crossbow: the best other bow or crossbow you have ammunition for. None left: a notice, its set is forgotten, and your next tap of R brings your most recent other set and draws it, in and out of combat. A bow you equip later is a set again.
+  - The new weapon takes the place of the broken one in your sets. A repaired weapon that comes back is not swapped in by itself.
+  - Not after a disarm (R fetches that weapon), not for what you sell, store or drop, and not when a script takes other gear at the same moment (jail, quests).
 - By type: a kind you have not used yet, or no longer carry, is skipped. When there is nothing to switch to, a notice says so. The last bow set or spell set is never pushed out by five swords.
 - A weapon with a spell in the other hand counts as melee, a staff as magic.
 - The weapon of the last set is gone: the set before it of the same kind, then the best weapon of the same type.
@@ -66,6 +74,8 @@ Not included: throwing weapons of other mods, unless they are made as bows or cr
 | sHotkey | (empty) | the key the mod uses, by name (G, F5, Mouse4, GamepadLB, ...; the names are in the INI). Empty = the game's Ready Weapon key. With a key here, the Ready Weapon key works as in the normal game |
 | bEnhancedMode | 0 | 1 = Enhanced Mode (above) |
 | iSwitchMode | 0 | Enhanced Mode, what a tap switches through: 0 = by type (melee, ranged, magic), 1 = your last 5 sets, one after another |
+| bSwitchOutsideCombat | 0 | Enhanced Mode: 1 = a tap switches outside combat too |
+| bReplaceBroken | 1 | Enhanced Mode: 1 = a weapon or shield that breaks in your hand is replaced at once |
 | fSheatheSeconds | 1.0 | Enhanced Mode: how long to hold the key to put the weapons away |
 | fDoubleTapSeconds | 0.25 | Enhanced Mode: how long a tap waits for a second one |
 | bFollowerWeapons | 0 | 1 = followers get a disarmed weapon back |

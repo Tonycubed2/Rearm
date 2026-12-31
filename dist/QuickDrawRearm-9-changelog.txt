@@ -1,0 +1,7 @@
+- New in Enhanced Mode: a weapon or shield that breaks in your hand (Loot and Degradation, for example) is replaced at once, without a key. The best of the same type first, then the best with as many hands. If your last bow breaks, its set is forgotten and the next tap of R brings your most recent other set. On by default within Enhanced Mode (bReplaceBroken).
+- New in Enhanced Mode: "Switch outside combat too", off by default (bSwitchOutsideCombat).
+- New: choose what a tap in Enhanced Mode switches through: by type (melee, ranged, magic, as before) or through your last 5 weapon sets, one after another. F1 > Quick Draw Rearm > Settings, or iSwitchMode in Rearm.ini.
+- Fix: when a weapon broke in a fight (Loot and Degradation), whatever ended up in your hand was remembered as a new weapon set and took the place of your real ones. It no longer is, and sets whose weapon is gone make room first.
+- A tap that has nothing to switch to now says so instead of doing nothing.
+- 1.5 seconds after a switch the mod checks your hands. If the weapon is not there it tries once more, then a notice tells you.
+- Much more in Rearm.log: every press of the key and why Enhanced Mode used it or not, every switch with the sets it could and could not use, and every change of your hands.

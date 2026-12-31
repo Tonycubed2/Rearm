@@ -1,0 +1,59 @@
+[size=6][b][color=#e6b800]Quick Draw Rearm[/color][/b][/size]
+[size=4][i]Instant Smart Equip and Bow Switch[/i][/size]
+
+Disarmed? Knocked down? Press [b]R[/b] (Ready Weapon) and your weapons are back at once. No menus.
+
+[size=5][b][color=#e6b800]What it does[/color][/b][/size]
+[list]
+[*][b]Empty hands: press R.[/b] The weapons, shield or spells you had are equipped and drawn again.
+[*][b]Look up and press R:[/b] your best bow and best arrows at once, whatever is in your hands. Made for dragons.
+[*][b]Hold R for 3 seconds:[/b] your best two one-handed weapons, or your best bow when you look up.
+[*][b]On the ground nearby?[/b] It is picked up first (up to about 25 m).
+[*][b]Gone for good?[/b] You get the most powerful weapon of the same type you carry.
+[*]Your own key instead of R, if you like (Rearm.ini).
+[/list]
+
+[size=5][b][color=#e6b800]Enhanced Mode[/color][/b][/size]
+[b]Off by default.[/b] Turn it on in game: [b]F1 > Quick Draw Rearm > Settings[/b]. It remembers your last 5 weapon sets.
+
+[b][color=#6fa8dc]In combat[/color][/b]
+[list]
+[*][b]Tap R[/b] with a weapon out: the next weapon. You choose how: [b]by type[/b] (your last melee, ranged or magic set) or [b]through your last 5 sets[/b], one after another.
+[*][b]Double tap:[/b] skips one.
+[*][b]Hold R for 1 second:[/b] weapons away, even in combat.
+[*][b]Tap with weapons put away:[/b] draws them, as always.
+[/list]
+Out of combat a tap of R works as in the normal game. A weapon that breaks in a fight is skipped.
+
+[b][color=#6fa8dc]Weapon knocked out of your hand[/color][/b]
+The mod follows that very weapon. R brings it back from any distance, also when it fell through the floor, as long as the game still keeps it. What you drop or store yourself stays there.
+
+[b][color=#6fa8dc]Followers[/color][/b]
+A separate checkbox, also off by default: a disarmed follower has the weapon back after about 3 seconds.
+
+[size=5][b][color=#e6b800]Requirements[/color][/b][/size]
+[list]
+[*]SKSE64
+[*]Address Library for SKSE Plugins
+[*]Optional: SKSE Menu Framework, for the settings page (F1). Without it, use Rearm.ini.
+[/list]
+
+[size=5][b][color=#e6b800]Good to know[/color][/b][/size]
+[list]
+[*]Throwing weapons from other mods are not part of Enhanced Mode, unless they are made as bows or crossbows.
+[*]Each switch waits a quarter of a second for a second tap. You can change that.
+[*]Stolen weapons that were knocked away are not fetched.
+[*]Works in existing saves. No plugin (esp), no scripts.
+[/list]
+
+[size=5][b][color=#e6b800]Credits[/color][/b][/size]
+[list]
+[*]WallRockTree for the idea of Enhanced Mode.
+[*]CommonLibSSE NG and its contributors.
+[*]SKSE Menu Framework by Thiago Kaique (QTR-Modding), its API header, MIT license.
+[*]The SKSE team, and the makers of Address Library.
+[/list]
+
+[size=5][b][color=#e6b800]License and source[/color][/b][/size]
+Copyright (C) 2026 tonycubed2. Rearm is free software under the GNU General Public License, version 3 or (at your option) any later version. It comes WITHOUT ANY WARRANTY. It is built with CommonLibSSE NG (GPL-3.0-or-later WITH the Modding Exception AND the GPL-3.0 Linking Exception), so it is distributed under GPL-3.0.
+Source code: [url=https://github.com/Tonycubed2/Rearm]github.com/Tonycubed2/Rearm[/url]

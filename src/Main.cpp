@@ -57,6 +57,12 @@
 // the script function DropObject both go through Actor::DropObject; TESContainerChangedEvent then carries the FormID of
 // the dropped reference), so it comes back from any distance and from below the floor as long as that object exists.
 // Separately, bFollowerWeapons (default off): followers get a disarmed weapon back after a few seconds.
+//
+// Version 8 (Enhanced Mode): weapons that break. "Loot and Degradation" takes a broken weapon out of the bags in the middle
+// of a fight, and Skyrim then puts something else in the hand. That is no longer taken for a new set, a set whose weapon is
+// gone makes room first, and a tap that has nothing to go to says so. iSwitchMode (F1 page): a tap goes by
+// type as before, or through the last 5 sets one after another. Every press, switch and change of the hands is in
+// Rearm.log, and 1.5 seconds after a switch the hands are checked: wrong = tried once more.
 #include "PCH.h"
 
 #include <SimpleIni.h>
@@ -67,7 +73,7 @@
 #undef GetObject  // windows.h maps it to GetObjectW
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 7, 0, 0, 0 },
+	.Version = REL::Version{ 8, 0, 0, 0 },
 	.Name = "Rearm"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -90,6 +96,8 @@ namespace
 		std::atomic<float> sheatheSeconds = 1.0f;  // Enhanced Mode: hold this long to put the weapons away
 		std::atomic<float> doubleTapSeconds = 0.25f;  // Enhanced Mode: how long a tap waits for a second one
 		std::atomic<bool>  followerWeapons = false;  // followers get a disarmed weapon back
+		// version 8
+		std::atomic<int>   switchMode = 0;  // Enhanced Mode, a tap: 0 = by type (melee, ranged, magic), 1 = through the last sets
 	} g_set;
 
 	// ---------------------------------------------------------------- sHotkey: a key by its name
@@ -190,11 +198,12 @@ namespace
 		g_set.sheatheSeconds = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fSheatheSeconds", 1.0)), 0.4f, 3.0f);
 		g_set.doubleTapSeconds = std::clamp(static_cast<float>(ini.GetDoubleValue("General", "fDoubleTapSeconds", 0.25)), 0.1f, 0.6f);
 		g_set.followerWeapons = ini.GetBoolValue("General", "bFollowerWeapons", false);
+		g_set.switchMode = ini.GetLongValue("General", "iSwitchMode", 0) == 1 ? 1 : 0;
 		logger::info("settings: hold {} s, pick-up range {}, notifications {}, draw after {}, looking up from {} degrees, at once only in combat {}",
 			g_set.holdSeconds.load(), g_set.pickUpRange.load(), g_set.notify.load(), g_set.drawAfter.load(), g_set.lookUpDegrees.load(),
 			g_set.instantOnlyInCombat.load());
-		logger::info("settings: Enhanced Mode {} (hold {} s to put away, double tap within {} s), followers get disarmed weapons back {}",
-			g_set.enhanced.load(), g_set.sheatheSeconds.load(), g_set.doubleTapSeconds.load(), g_set.followerWeapons.load());
+		logger::info("settings: Enhanced Mode {}, a tap switches {} (hold {} s to put away, double tap within {} s), followers get disarmed weapons back {}",
+			g_set.enhanced.load(), g_set.switchMode == 1 ? "through the last sets" : "by type", g_set.sheatheSeconds.load(), g_set.doubleTapSeconds.load(), g_set.followerWeapons.load());
 		const std::string key = ini.GetValue("General", "sHotkey", "");
 		if (KeyText(key).empty()) {
 			logger::info("hotkey: the game's Ready Weapon key");
@@ -213,6 +222,8 @@ namespace
 	Loadout                               g_loadout;
 	std::chrono::steady_clock::time_point g_quietUntil{};  // our own equips are not remembered as the player's choice
 	bool                                  g_snapshotQueued = false;
+	std::chrono::steady_clock::time_point g_goneAt{};  // version 8: a weapon in use left the bags for good (broken, taken by a script)
+	std::string                           g_goneName;
 
 	void MarkHistory();  // version 7: the hands may have changed - look at them once they have settled
 	void OurEquip();  // version 7: what is in the hands after this was put there by Rearm, not picked by the player
@@ -220,6 +231,7 @@ namespace
 	bool DroppedByPlayer(RE::FormID a_ref);  // version 7
 	bool RestoreLast(RE::PlayerCharacter* p);  // version 7
 	void OnUnequip(RE::Actor* a_actor, RE::FormID a_base);  // version 7
+	void WatchHands();  // version 8
 
 	std::string NameOf(const RE::TESForm* f)
 	{
@@ -302,6 +314,9 @@ namespace
 					g_snapshotQueued = false;
 					if (std::chrono::steady_clock::now() < g_quietUntil) {
 						return;
+					}
+					if (g_set.enhanced && std::chrono::steady_clock::now() - g_goneAt < std::chrono::milliseconds(1500)) {
+						return;  // version 8: put in the hand because the weapon broke, not chosen
 					}
 				}
 				Snapshot();
@@ -478,12 +493,14 @@ namespace
 	void UnequipHand(RE::PlayerCharacter* p, bool a_left);
 
 	// a_exact (version 7): a hand that is empty in the loadout is emptied too. a_label starts the notice ("Rearmed: ...")
-	void EquipLoadout(RE::PlayerCharacter* p, const Loadout& l, bool a_draw, bool a_exact, const std::string& a_label)
+	// returns the items it asked for, replacements included (version 8: checked afterwards)
+	Loadout EquipLoadout(RE::PlayerCharacter* p, const Loadout& l, bool a_draw, bool a_exact, const std::string& a_label)
 	{
+		Loadout asked;
 		auto* em = RE::ActorEquipManager::GetSingleton();
 		auto* dom = RE::BGSDefaultObjectManager::GetSingleton();
 		if (!em || !dom) {
-			return;
+			return asked;
 		}
 		auto* rightSlot = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kRightHandEquip);
 		auto* leftSlot = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kLeftHandEquip);
@@ -510,6 +527,7 @@ namespace
 			if (!form) {
 				return;
 			}
+			auto& want = a_left ? asked.left.form : asked.right.form;
 			auto* slot = a_left ? leftSlot : rightSlot;
 			// (a scroll is a SpellItem too, but it is carried: the sets of version 7 can hold one)
 			if (auto* spell = a_exact && form->Is(RE::FormType::Scroll) ? nullptr : form->As<RE::SpellItem>()) {
@@ -517,6 +535,7 @@ namespace
 					if (p->GetEquippedObject(a_left) != spell) {
 						em->EquipSpell(p, spell, slot);
 					}
+					want = spell->GetFormID();
 					done.push_back(NameOf(spell));
 				} else {
 					missing.push_back(NameOf(spell));
@@ -528,6 +547,7 @@ namespace
 				return;
 			}
 			if (p->GetEquippedObject(a_left) == form) {
+				want = form->GetFormID();
 				done.push_back(NameOf(form));
 				if (!a_left) {
 					rightUsed = obj;
@@ -541,6 +561,7 @@ namespace
 				entry = nullptr;
 			}
 			if (entry) {
+				want = obj->GetFormID();
 				em->EquipObject(p, obj, BestCopy(entry, h, a_exact && count >= 2), 1, IsShield(obj) ? nullptr : slot, false, false, true, true);
 				done.push_back(NameOf(obj));
 				if (!a_left) {
@@ -557,6 +578,7 @@ namespace
 				}
 			}
 			if (rep) {
+				want = rep->GetFormID();
 				auto* e = Entry(inv, rep);
 				em->EquipObject(p, rep, e && e->extraLists && !e->extraLists->empty() ? e->extraLists->front() : nullptr, 1,
 					IsShield(rep) ? nullptr : slot, false, false, true, true);
@@ -609,6 +631,7 @@ namespace
 		if (g_set.notify && !msg.empty()) {
 			RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false);
 		}
+		return asked;
 	}
 
 	void RearmRemembered(bool a_draw = true)
@@ -703,12 +726,18 @@ namespace
 				if (f && (f->Is(RE::FormType::Weapon) || f->Is(RE::FormType::Spell) || f->Is(RE::FormType::Ammo) || IsShield(f))) {
 					QueueSnapshot();
 					MarkHistory();
+					if (g_set.enhanced && !f->Is(RE::FormType::Ammo)) {
+						WatchHands();
+					}
 				}
 			} else if (a_event && !a_event->equipped && a_event->actor && (g_set.enhanced || g_set.followerWeapons)) {
 				auto* f = RE::TESForm::LookupByID(a_event->baseObject);
 				auto* actor = a_event->actor->As<RE::Actor>();
 				if (actor && f && (f->Is(RE::FormType::Weapon) || IsShield(f))) {
 					OnUnequip(actor, a_event->baseObject);  // maybe a disarm: the dropped item is reported next
+					if (g_set.enhanced && actor->IsPlayerRef()) {
+						WatchHands();
+					}
 				}
 			}
 			return RE::BSEventNotifyControl::kContinue;
@@ -1132,6 +1161,18 @@ namespace
 		bool              takes = false;  // Enhanced Mode uses this press; the game does not get it
 		bool              out = false;  // weapons were out when it was pressed
 		bool              empty = false;  // nothing in the hands
+		std::string       why;  // version 8: why Enhanced Mode does not use it
+	};
+	// version 8: after a switch the hands are looked at again
+	struct Check
+	{
+		bool              active = false;
+		bool              seen = false;  // the hands were right for a moment
+		bool              retried = false;
+		Clock::time_point at{};
+		Loadout           set;  // what was to be equipped
+		Loadout           asked;  // the items it came down to (replacements)
+		std::string       label;
 	};
 
 	// all of it under g_lock (input, script events and SKSE tasks do not always run on the same thread)
@@ -1157,6 +1198,13 @@ namespace
 		Clock::time_point      oursAt{};
 		RE::FormID             oursRight = 0, oursLeft = 0;
 		Clock::time_point      menuClosed{};
+		Check                  check;
+		bool                   handsDue = false;  // version 8: the hands may have changed: compare and log
+		Clock::time_point      handsAt{};
+		RE::FormID             handRight = 0, handLeft = 0;  // as last logged
+		Clock::time_point      stayNotice{};
+		bool                   cursorValid = false;  // version 8: the set our last switch went to; a choice of the player ends it
+		Loadout                cursor;
 	} g_e;
 
 	constexpr RE::FormID kPlayer = 0x14;
@@ -1257,6 +1305,16 @@ namespace
 		return w && w->IsBound();
 	}
 
+	bool Carried(RE::PlayerCharacter* p, RE::TESObjectREFR::InventoryItemMap& a_inv, RE::FormID a_id)
+	{
+		auto* f = a_id ? RE::TESForm::LookupByID(a_id) : nullptr;
+		if (f && f->Is(RE::FormType::Spell)) {
+			return p->HasSpell(f->As<RE::SpellItem>());
+		}
+		auto* obj = f ? f->As<RE::TESBoundObject>() : nullptr;
+		return obj && Entry(a_inv, obj);
+	}
+
 	// what is in the hands becomes the newest set
 	void RecordSet(RE::PlayerCharacter* p)
 	{
@@ -1281,9 +1339,11 @@ namespace
 				s.l.ammo = a->GetFormID();
 			}
 		}
+		auto             inv = p->GetInventory();
 		std::scoped_lock lk(g_lock);
 		const bool known = !g_e.sets.empty() && Sets::Same(g_e.sets.front().l, s.l);
-		Sets::Push(g_e.sets, s);
+		g_e.cursorValid = false;  // the order starts again with this one
+		Sets::Push(g_e.sets, s, [&](const Sets::Set& x) { return Carried(p, inv, MainOf(x.l)); });
 		if (!known) {
 			logger::info("set: {} - {} ({} remembered)", KindName(s.kind), SetText(s.l), g_e.sets.size());
 		}
@@ -1305,9 +1365,49 @@ namespace
 			std::scoped_lock lk(g_lock);
 			g_e.ours = true;
 			g_e.oursRead = false;
+			g_e.cursorValid = false;  // SwapTo sets it again: only a switch to a set has a place in the order
 			g_e.oursAt = Clock::now() + 120ms;
 		}
 		MarkHistory();  // clears it again once the hands have settled, also when nothing had to be equipped
+	}
+
+	// version 8: every change of the hands gets a line in the log, with whoever is known to be behind it
+	void WatchHands()
+	{
+		{
+			std::scoped_lock lk(g_lock);
+			g_e.handsDue = true;
+			g_e.handsAt = Clock::now() + 450ms;
+		}
+		StartTicker();
+	}
+
+	void LogHands(RE::PlayerCharacter* p)
+	{
+		auto*       right = p->GetEquippedObject(false);
+		auto*       left = p->GetEquippedObject(true);
+		const auto  r = right ? right->GetFormID() : 0;
+		const auto  l = left ? left->GetFormID() : 0;
+		RE::FormID  wasRight = 0, wasLeft = 0;
+		std::string by = "by you or another mod";
+		{
+			std::scoped_lock lk(g_lock);
+			if (r == g_e.handRight && l == g_e.handLeft) {
+				return;
+			}
+			const auto now = Clock::now();
+			if (now - g_goneAt < 2s) {
+				by = "because " + g_goneName + " is gone";
+			} else if (now < g_quietUntil) {
+				by = "by Rearm";
+			} else if (now - g_e.menuClosed < 2s) {
+				by = "in a menu";
+			}
+			wasRight = std::exchange(g_e.handRight, r);
+			wasLeft = std::exchange(g_e.handLeft, l);
+		}
+		logger::info("hands: right {} -> {}, left {} -> {} ({})", NameOf(RE::TESForm::LookupByID(wasRight)), NameOf(right),
+			NameOf(RE::TESForm::LookupByID(wasLeft)), NameOf(left), by);
 	}
 
 	// the hands have settled (or are about to be changed): a new choice of the player becomes the newest set. What Rearm
@@ -1326,6 +1426,10 @@ namespace
 			}
 			look = !g_e.ours || (g_e.oursRead && ((r && r != g_e.oursRight) || (l && l != g_e.oursLeft)));
 			g_e.history = g_e.ours = false;
+			if (look && g_set.enhanced && Clock::now() - g_goneAt < 1500ms) {
+				look = false;  // version 8: Skyrim or a mod filled the hand of a weapon that broke. That is not a choice
+				logger::info("{} is gone: {} / {} not taken for a new set", g_goneName, NameOf(right), NameOf(left));
+			}
 		}
 		if (look && !ItemMenuOpen()) {
 			RecordSet(p);
@@ -1473,6 +1577,26 @@ namespace
 		}
 	}
 
+	// version 8: an item left the player's bags and is nowhere (Loot and Degradation breaks weapons like this: RemoveItem)
+	void Gone(RE::FormID a_base)
+	{
+		auto* f = RE::TESForm::LookupByID(a_base);
+		auto* p = RE::PlayerCharacter::GetSingleton();
+		if (!f || !p || !(f->Is(RE::FormType::Weapon) || IsShield(f)) || IsBoundWeapon(f)) {
+			return;
+		}
+		const bool       held = p->GetEquippedObject(false) == f || p->GetEquippedObject(true) == f;
+		const auto       now = Clock::now();
+		std::scoped_lock lk(g_lock);
+		if (!held && !std::ranges::any_of(g_e.unequips, [&](const Unequip& u) { return u.actor == kPlayer && u.base == a_base && now - u.when < 1s; })) {
+			return;
+		}
+		g_goneAt = now;
+		g_goneName = NameOf(f);
+		g_e.check.active = false;
+		logger::info("{} was in your hands and is gone from your bags: broken, or taken by a script (not dropped, nothing to fetch)", g_goneName);
+	}
+
 	class ContainerSink : public RE::BSTEventSink<RE::TESContainerChangedEvent>
 	{
 	public:
@@ -1485,6 +1609,9 @@ namespace
 			RE::FormID ref = 0;
 			static_assert(sizeof(e->reference) == sizeof(ref));
 			std::memcpy(&ref, &e->reference, sizeof(ref));
+			if (!ref && !e->newContainer && e->oldContainer == kPlayer && g_set.enhanced && !ItemMenuOpen()) {
+				Gone(e->baseObj);
+			}
 			if (!ref) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -1598,31 +1725,47 @@ namespace
 
 	// the newest set of this kind whose weapon is there (or can be fetched); none of them: the newest one that has a
 	// replacement of the same type
-	bool FindSet(RE::PlayerCharacter* p, RE::TESObjectREFR::InventoryItemMap& a_inv, Kind a_kind, Loadout& a_out)
+	// a_log (version 8): every set of the kind with the reason it was taken or not
+	bool FindSet(RE::PlayerCharacter* p, RE::TESObjectREFR::InventoryItemMap& a_inv, Kind a_kind, Loadout& a_out, std::string* a_log = nullptr)
 	{
+		const auto note = [a_log](const std::string& t) {
+			if (a_log) {
+				*a_log += (a_log->empty() ? "" : "; ") + t;
+			}
+		};
 		std::vector<Sets::Set> sets;
 		{
 			std::scoped_lock lk(g_lock);
 			sets = g_e.sets;
 		}
 		for (const auto& s : sets) {
-			if (s.kind == a_kind && Present(p, a_inv, MainOf(s.l))) {
+			if (s.kind != a_kind) {
+				continue;
+			}
+			if (Present(p, a_inv, MainOf(s.l))) {
 				a_out = s.l;
+				note(SetText(s.l) + (Carried(p, a_inv, MainOf(s.l)) ? " = ready" : " = knocked away, can be fetched"));
 				return true;
 			}
+			note(SetText(s.l) + " = no, " + NameOf(RE::TESForm::LookupByID(MainOf(s.l))) + " is not carried (or known) any more");
 		}
 		for (const auto& s : sets) {
 			auto* main = RE::TESForm::LookupByID(MainOf(s.l));
-			if (s.kind == a_kind && main && main->Is(RE::FormType::Weapon) && Replacement(a_inv, main)) {
+			auto* rep = s.kind == a_kind && main && main->Is(RE::FormType::Weapon) ? Replacement(a_inv, main) : nullptr;
+			if (rep) {
 				a_out = s.l;
+				note("instead of " + NameOf(main) + ": " + NameOf(rep));
 				return true;
 			}
+		}
+		if (a_log && a_log->empty()) {
+			*a_log = "none used yet";
 		}
 		return false;
 	}
 
 	// equips a set as the current loadout. Drawing is done by the caller or the draw watch
-	void SwapTo(RE::PlayerCharacter* p, const Loadout& a_set, const std::string& a_label)
+	void SwapTo(RE::PlayerCharacter* p, const Loadout& a_set, const std::string& a_label, bool a_retry = false)
 	{
 		{
 			std::scoped_lock lk(g_lock);
@@ -1634,7 +1777,11 @@ namespace
 			g_quietUntil = Clock::now() + 2s;
 		}
 		OurEquip();
-		EquipLoadout(p, a_set, false, true, a_label);
+		const auto       asked = EquipLoadout(p, a_set, false, true, a_label);
+		std::scoped_lock lk(g_lock);
+		g_e.cursor = a_set;
+		g_e.cursorValid = true;
+		g_e.check = { asked.right.form || asked.left.form, false, a_retry, Clock::now() + 1500ms, a_set, asked, a_label };
 	}
 
 	// the last loadout again (its weapon fetched when it was knocked away); its weapon gone: the next older set of that kind
@@ -1661,6 +1808,69 @@ namespace
 		return true;
 	}
 
+	void SayStays(const std::string& a_msg)
+	{
+		{
+			std::scoped_lock lk(g_lock);
+			if (Clock::now() - g_e.stayNotice < 4s) {
+				return;
+			}
+			g_e.stayNotice = Clock::now();
+		}
+		if (g_set.notify) {
+			RE::SendHUDMessage::ShowHUDMessage(a_msg.c_str(), nullptr, false);
+		}
+	}
+
+	// version 8: one set after the other. Our own switches do not change the order, so it stays the same all the way round
+	void CycleSets(RE::PlayerCharacter* p, int a_taps)
+	{
+		std::vector<Sets::Set> sets;
+		Loadout                cursor;
+		bool                   cursorValid = false;
+		{
+			std::scoped_lock lk(g_lock);
+			sets = g_e.sets;
+			cursor = g_e.cursor;
+			cursorValid = g_e.cursorValid;
+		}
+		auto*             right = p->GetEquippedObject(false);
+		auto*             left = p->GetEquippedObject(true);
+		auto              inv = p->GetInventory();
+		std::vector<bool> usable;
+		std::string       seen;
+		int               now = -1;
+		for (std::size_t i = 0; i < sets.size(); ++i) {
+			const auto& l = sets[i].l;
+			const auto  main = MainOf(l);
+			usable.push_back(Present(p, inv, main));
+			const bool here = cursorValid ? Sets::Same(l, cursor) :
+			                                Sets::HandsMatch(l.right.form, l.left.form, TwoHanded(RE::TESForm::LookupByID(l.right.form)), right ? right->GetFormID() : 0,
+			                                    left ? left->GetFormID() : 0, HandReadied(right), HandReadied(left));
+			if (here && now < 0) {
+				now = static_cast<int>(i);
+			}
+			seen += std::format("{}{}: {} = {}{}", i ? "; " : "", i + 1, SetText(l),
+				!usable.back() ? "no, " + NameOf(RE::TESForm::LookupByID(main)) + " is not carried (or known) any more" :
+				Carried(p, inv, main)  ? "ready" :
+                                         "knocked away, can be fetched",
+				now == static_cast<int>(i) ? " (here)" : "");
+		}
+		const int to = Sets::NextSet(usable, now, a_taps);
+		logger::info("switch: {} tap(s) from {} / {}. {}", a_taps, NameOf(right), NameOf(left), seen);
+		if (to < 0) {
+			const bool others = std::ranges::count(usable, true) > (now >= 0 && usable[static_cast<std::size_t>(now)] ? 1 : 0);
+			logger::info("switch: stays, {}", others ? "that many taps lead back to where it was" : "no other set to go to");
+			if (!others) {
+				SayStays("Rearm: no other weapon set to switch to");
+			}
+			return;
+		}
+		const auto label = std::format("{} of {}", to + 1, sets.size());
+		logger::info("switch: to set {}: {}", label, SetText(sets[static_cast<std::size_t>(to)].l));
+		SwapTo(p, sets[static_cast<std::size_t>(to)].l, label);
+	}
+
 	void DoCycle(RE::PlayerCharacter* p, int a_taps)
 	{
 		SettleHistory(p);  // a weapon picked a moment ago is remembered before it is swapped away
@@ -1669,19 +1879,35 @@ namespace
 			RestoreLast(p);
 			return;
 		}
+		if (g_set.switchMode == 1) {
+			CycleSets(p, a_taps);
+			return;
+		}
 		const auto                      now = KindOf(p->GetEquippedObject(false), p->GetEquippedObject(true));
 		auto                            inv = p->GetInventory();
 		std::array<Loadout, Sets::kKinds> found{};
 		std::array<bool, Sets::kKinds>    available{};
+		std::string                       seen;
 		for (std::size_t k = 0; k < Sets::kKinds; ++k) {
-			available[k] = static_cast<Kind>(k) != now && FindSet(p, inv, static_cast<Kind>(k), found[k]);
+			if (static_cast<Kind>(k) == now) {
+				continue;
+			}
+			std::string why;
+			available[k] = FindSet(p, inv, static_cast<Kind>(k), found[k], &why);
+			seen += std::string(seen.empty() ? "" : " | ") + KindName(static_cast<Kind>(k)) + ": " + why;
 		}
 		const auto to = Sets::Next(now, available, a_taps);
+		logger::info("switch: {} tap(s) from {} ({} / {}). {}", a_taps, KindName(now), NameOf(p->GetEquippedObject(false)), NameOf(p->GetEquippedObject(true)), seen);
 		if (to == Kind::kNone) {
-			logger::info("{} tap(s) from {}: stays (melee {}, ranged {}, magic {})", a_taps, KindName(now), available[0], available[1], available[2]);
+			const bool nothing = std::ranges::none_of(available, [](bool b) { return b; });
+			logger::info("switch: stays, {}", nothing ? "no other type of weapon or magic to go to" : "that many taps lead back to where it was");
+			if (nothing) {
+				SayStays(std::string("Rearm: nothing to switch to. Equip a ") +
+						 (now == Kind::kMelee ? "bow or spell" : now == Kind::kRanged ? "melee weapon or spell" : "melee weapon or bow") + " once");
+			}
 			return;
 		}
-		logger::info("{} tap(s): {} -> {}", a_taps, KindName(now), KindName(to));
+		logger::info("switch: {} -> {}: {}", KindName(now), KindName(to), SetText(found[static_cast<std::size_t>(to)]));
 		SwapTo(p, found[static_cast<std::size_t>(to)], KindName(to));
 	}
 
@@ -1703,7 +1929,24 @@ namespace
 		r.when = now;
 		r.out = WeaponOut(p);
 		r.empty = HandsEmpty(p);
-		r.takes = r.out && !r.empty && !aiming && p->IsInCombat() && !p->IsInKillMove() && !BeastForm() && CanRearmNow(p, &why);
+		// (the first that applies is what the log says)
+		if (BeastForm()) {
+			r.why = "beast form";
+		} else if (r.empty) {
+			r.why = "empty hands";
+		} else if (!CanRearmNow(p, &why)) {
+			r.why = why;
+		} else if (p->IsInKillMove()) {
+			r.why = "in a kill move";
+		} else if (!p->IsInCombat()) {
+			r.why = "not in combat";
+		} else if (!r.out) {
+			r.why = "weapons are put away";
+		} else if (aiming) {
+			r.why = "bow drawn back, R lowers it";
+		} else {
+			r.takes = true;
+		}
 		std::scoped_lock lk(g_lock);
 		g_e.press = r;
 		return r;
@@ -1750,6 +1993,10 @@ namespace
 				up = BestBow(inv) != nullptr;
 			}
 			ours = !BeastForm() && !press.empty && !up;
+			logger::info("R pressed: combat {}, weapon state {}, attack state {}, right {}, left {}: {}", p->IsInCombat() ? "yes" : "no",
+				static_cast<std::uint32_t>(p->AsActorState()->GetWeaponState()), static_cast<std::uint32_t>(p->AsActorState()->GetAttackState()),
+				NameOf(p->GetEquippedObject(false)), NameOf(p->GetEquippedObject(true)),
+				up ? std::string("looking up, the bow") : press.takes ? std::string("a tap for Enhanced Mode") : "the normal R (" + press.why + ")");
 			std::scoped_lock lk(g_lock);
 			g_e.drawWatch = false;
 			// a second tap in the making: decided on the release. Not for ever: the release can get lost in a menu
@@ -1864,6 +2111,56 @@ namespace
 	std::atomic<std::uint32_t> g_tickRun{ 0 };  // a newer clock ends an older one that has not noticed its end yet
 	std::atomic<bool> g_tickQueued{ false };
 
+	// version 8: is what the switch wanted really in the hands? Not: once more, then a notice
+	void CheckHands(RE::PlayerCharacter* p, RE::WEAPON_STATE a_state)
+	{
+		Check c;
+		{
+			std::scoped_lock lk(g_lock);
+			c = g_e.check;
+		}
+		if (!c.active) {
+			return;
+		}
+		auto*      right = p->GetEquippedObject(false);
+		auto*      left = p->GetEquippedObject(true);
+		const bool match = Sets::HandsMatch(c.asked.right.form, c.asked.left.form, TwoHanded(RE::TESForm::LookupByID(c.asked.right.form)),
+			right ? right->GetFormID() : 0, left ? left->GetFormID() : 0, HandReadied(right), HandReadied(left));
+		if (Clock::now() < c.at) {
+			if (match && !c.seen) {
+				std::scoped_lock lk(g_lock);
+				g_e.check.seen = true;
+			}
+			return;
+		}
+		{
+			std::scoped_lock lk(g_lock);
+			if (g_e.check.at != c.at) {
+				return;  // a newer switch
+			}
+			g_e.check.active = false;
+		}
+		const auto got = NameOf(right) + " / " + NameOf(left);
+		if (match) {
+			logger::info("check: OK, {} in the hands{}", got, a_state == RE::WEAPON_STATE::kSheathed ? ", put away" : "");
+			return;
+		}
+		if (c.seen) {  // it worked, and then somebody chose something else
+			logger::info("check: it was right, then changed to {} (by you or another mod)", got);
+			return;
+		}
+		const auto  want = NameOf(RE::TESForm::LookupByID(c.asked.right.form)) + " / " + NameOf(RE::TESForm::LookupByID(c.asked.left.form));
+		const char* why = "";
+		const bool  again = !c.retried && CanRearmNow(p, &why) && !p->IsInKillMove() && !BeastForm();
+		logger::warn("check: FAILED, wanted {}, got {}{}", want, got, again ? ": once more" : c.retried ? " (second try)" : std::string(" (no second try: ") + why + ")");
+		if (again) {
+			SwapTo(p, c.set, c.label, true);
+		} else if (g_set.notify) {
+			const std::string msg = "Rearm: could not equip " + NameOf(RE::TESForm::LookupByID(MainOf(c.asked)));
+			RE::SendHUDMessage::ShowHUDMessage(msg.c_str(), nullptr, false);
+		}
+	}
+
 	// true: there is more to wait for
 	bool Tick()
 	{
@@ -1898,7 +2195,7 @@ namespace
 					go = allowed && !busy && g_e.cycle;
 					if (go || !allowed || now >= g_e.cycleUntil) {
 						if (!go) {
-							logger::info("tap dropped: {}", allowed ? "hands busy" : why);
+							logger::info("{} tap(s) dropped: {}", g_e.cycle, allowed ? "hands still busy (swing, draw) after 1.5 s" : *why ? why : "kill move or beast form");
 						}
 						g_e.cycle = 0;
 					}
@@ -1925,6 +2222,16 @@ namespace
 				}
 			}
 			GiveBack();
+			CheckHands(p, st);
+			bool hands = false;
+			{
+				std::scoped_lock lk(g_lock);
+				hands = g_e.handsDue && now >= g_e.handsAt;
+				g_e.handsDue = g_e.handsDue && !hands;
+			}
+			if (hands) {
+				LogHands(p);
+			}
 
 			bool settled = false;
 			{
@@ -1945,7 +2252,7 @@ namespace
 			}
 		}
 		std::scoped_lock lk(g_lock);
-		return g_e.taps || g_e.cycle || g_e.drawWatch || g_e.history || !g_e.waiting.empty() || !g_e.followers.empty();
+		return g_e.taps || g_e.cycle || g_e.drawWatch || g_e.history || g_e.check.active || g_e.handsDue || !g_e.waiting.empty() || !g_e.followers.empty();
 	}
 
 	// a small clock that only runs while something is waiting; the work itself is done in SKSE tasks
@@ -1966,7 +2273,7 @@ namespace
 					if (!Tick()) {
 						g_ticking = false;
 						std::unique_lock lk(g_lock);
-						const bool more = g_e.taps || g_e.cycle || g_e.history || !g_e.waiting.empty() || !g_e.followers.empty();
+						const bool more = g_e.taps || g_e.cycle || g_e.history || g_e.check.active || g_e.handsDue || !g_e.waiting.empty() || !g_e.followers.empty();
 						lk.unlock();
 						if (more) {
 							StartTicker();  // something came in between
@@ -2043,9 +2350,18 @@ namespace
 		TextWrapped("Key: %s", g_key.own ? g_key.name.c_str() : "Ready Weapon (R). Another key: sHotkey in Rearm.ini");
 		SeparatorText("Enhanced Mode");
 		check("Enhanced Mode", g_set.enhanced, "bEnhancedMode");
-		TextWrapped("Remembers your last 5 weapon sets. In combat with a weapon out: tap = your last melee, ranged or magic set, one after the other. "
+		TextWrapped("Remembers your last 5 weapon sets. In combat with a weapon out a tap switches to another one. "
 					"Double tap skips one. Hold = weapons away. Out of combat a tap works as in the normal game.");
 		if (g_set.enhanced) {
+			Text("A tap switches:");
+			const int was = g_set.switchMode;
+			int       mode = was;
+			RadioButton("By type: melee, ranged, magic", &mode, 0);
+			RadioButton("Through my last 5 sets, one after another", &mode, 1);
+			if (mode != was) {
+				g_set.switchMode = mode;
+				WriteIni("iSwitchMode", std::to_string(mode));
+			}
 			slide("Hold to put weapons away (seconds)", g_set.sheatheSeconds, 0.4f, 3.0f, "%.1f", "fSheatheSeconds");
 			slide("Wait for a second tap (seconds)", g_set.doubleTapSeconds, 0.1f, 0.6f, "%.2f", "fDoubleTapSeconds");
 			std::vector<Sets::Set> sets;
@@ -2054,8 +2370,8 @@ namespace
 				sets = g_e.sets;
 			}
 			Text("Remembered sets (newest first):");
-			for (const auto& s : sets) {
-				BulletText("%s: %s", KindName(s.kind), SetText(s.l).c_str());
+			for (std::size_t i = 0; i < sets.size(); ++i) {
+				BulletText("%d. %s: %s", static_cast<int>(i) + 1, KindName(sets[i].kind), SetText(sets[i].l).c_str());
 			}
 			if (sets.empty()) {
 				BulletText("none yet: equip something");
@@ -2082,6 +2398,9 @@ namespace
 			for (auto* e = a_event ? *a_event : nullptr; e; e = e->next) {
 				auto* b = e->AsButtonEvent();
 				if (!b || !ue || !IsOurKey(b, ue)) {
+					if (b && ue && g_set.enhanced && !g_key.own && b->IsDown()) {
+						LogLostKey(b, ue);
+					}
 					continue;
 				}
 				auto* p = RE::PlayerCharacter::GetSingleton();
@@ -2150,6 +2469,17 @@ namespace
 		}
 
 	private:
+		// version 8: the key is R, but the game does not pass it on as Ready Weapon (a menu, or a script switched controls off)
+		static void LogLostKey(const RE::ButtonEvent* a_b, const RE::UserEvents* a_ue)
+		{
+			auto* cm = RE::ControlMap::GetSingleton();
+			if (cm && a_b->GetIDCode() == cm->GetMappedKey(a_ue->readyWeapon, a_b->GetDevice())) {
+				const char* why = "";
+				const bool  can = CanRearmNow(RE::PlayerCharacter::GetSingleton(), &why);
+				logger::info("R pressed, but Skyrim does not pass it on as Ready Weapon now (it says '{}'; {})", a_b->QUserEvent().c_str(), can ? "no reason found" : why);
+			}
+		}
+
 		static bool IsOurKey(const RE::ButtonEvent* a_b, const RE::UserEvents* a_ue)
 		{
 			return g_key.own ? a_b->GetDevice() == g_key.device && a_b->GetIDCode() == g_key.code : a_b->QUserEvent() == a_ue->readyWeapon;
@@ -2335,7 +2665,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("Rearm 7 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("Rearm 8 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	auto* ser = SKSE::GetSerializationInterface();
 	ser->SetUniqueID('RARM');

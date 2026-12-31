@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace Sets
@@ -51,8 +52,9 @@ namespace Sets
 		       (!a.right.form && b.right.form && a.left.form && SameHand(a.left, b.left));
 	}
 
-	// newest first. The same set moves to the front. Over kMax the oldest one goes, but never the only set of its kind
-	inline void Push(std::vector<Set>& a_sets, const Set& a_new)
+	// newest first. The same set moves to the front. Over kMax one goes: the oldest whose weapon is no longer there
+	// (a_usable, version 8), else the oldest; never the only set of its kind
+	inline void Push(std::vector<Set>& a_sets, const Set& a_new, const std::function<bool(const Set&)>& a_usable = {})
 	{
 		if (a_new.kind == Kind::kNone) {
 			return;
@@ -73,13 +75,53 @@ namespace Sets
 			for (const auto& s : a_sets) {
 				++count[static_cast<std::size_t>(s.kind)];
 			}
-			for (std::size_t i = a_sets.size(); i-- > 0;) {
-				if (count[static_cast<std::size_t>(a_sets[i].kind)] > 1) {
-					a_sets.erase(a_sets.begin() + static_cast<std::ptrdiff_t>(i));
+			std::size_t victim = a_sets.size();
+			for (std::size_t i = a_sets.size(); i-- > 1;) {  // never the new one
+				if (count[static_cast<std::size_t>(a_sets[i].kind)] < 2) {
+					continue;
+				}
+				if (victim == a_sets.size()) {
+					victim = i;
+				}
+				if (a_usable && !a_usable(a_sets[i])) {
+					victim = i;
 					break;
 				}
 			}
+			a_sets.erase(a_sets.begin() + static_cast<std::ptrdiff_t>(victim == a_sets.size() ? victim - 1 : victim));
 		}
+	}
+
+	// version 8: are the hands what a switch wanted? A two-handed weapon fills the left hand by itself, and an emptied hand
+	// may hold something that is no weapon (a torch): a_leftReadied tells
+	inline bool HandsMatch(FormID a_wantRight, FormID a_wantLeft, bool a_twoHanded, FormID a_right, FormID a_left, bool a_rightReadied, bool a_leftReadied)
+	{
+		const bool right = a_wantRight ? a_right == a_wantRight : !a_rightReadied;
+		const bool left = a_twoHanded || (a_wantLeft ? a_left == a_wantLeft : !a_leftReadied);
+		return right && left;
+	}
+
+	// version 8, switching through the sets: the index a_taps taps go to from a_now (-1: none of them is in the hands), sets
+	// that cannot be equipped skipped, round and round. With one other set every number of taps goes there. -1: stay
+	inline int NextSet(const std::vector<bool>& a_usable, int a_now, int a_taps)
+	{
+		std::vector<int> others;
+		const int n = static_cast<int>(a_usable.size());
+		for (int i = 1; i <= n; ++i) {
+			const int k = (a_now + i) % n;
+			if (k != a_now && a_usable[static_cast<std::size_t>(k)]) {
+				others.push_back(k);
+			}
+		}
+		if (others.empty() || a_taps < 1) {
+			return -1;
+		}
+		if (others.size() == 1) {
+			return others[0];
+		}
+		const bool        here = a_now >= 0 && a_usable[static_cast<std::size_t>(a_now)];
+		const std::size_t at = static_cast<std::size_t>(a_taps - 1) % (others.size() + (here ? 1 : 0));
+		return at < others.size() ? others[at] : -1;
 	}
 
 	// where a_taps taps go from a_now: melee > ranged > magic > melee ..., kinds that are not available skipped.

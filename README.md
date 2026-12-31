@@ -29,17 +29,21 @@ It remembers your **last 5 weapon sets**: both hands and the ammo, kept in your 
 | The key (R) | What happens |
 |---|---|
 | Tap, weapons put away | they are drawn, as always |
-| Tap, weapons out | your last set of the next kind: melee > ranged > magic > melee ... |
-| Double tap | skips one kind |
+| Tap, weapons out | the next one, **by type** (default): your last set of the next kind, melee > ranged > magic > melee ... |
+| | or **through your last 5 sets**, one after another (iSwitchMode=1, or the choice on the settings page) |
+| Double tap | skips one |
 | Hold 1 second | weapons away (also out of combat) |
 | Tap or hold with empty hands | rearms you, as above |
 | Look up and tap | bow and arrows at once, as above |
 
 - Out of combat a tap of R is the game's own.
-- A kind you have not used yet, or no longer carry, is skipped. The last bow set or spell set is never pushed out by five swords.
+- Through the sets: the order stays the same while you switch. Equip something yourself and it becomes the first one. Sets you can no longer equip are skipped.
+- A weapon that breaks in a fight (Loot and Degradation, for example): what ends up in your hand then is not taken for a new set.
+- By type: a kind you have not used yet, or no longer carry, is skipped. When there is nothing to switch to, a notice says so. The last bow set or spell set is never pushed out by five swords.
 - A weapon with a spell in the other hand counts as melee, a staff as magic.
 - The weapon of the last set is gone: the set before it of the same kind, then the best weapon of the same type.
 - **Knocked out of your hand?** The mod follows that very weapon and R brings it back from any distance, also when it fell through the floor, as long as the game still keeps it. Weapons you drop, sell or store yourself stay where you put them, and so do stolen ones.
+- 1.5 seconds after a switch the mod looks at your hands: if the weapon is not there, it tries once more, then a notice tells you. `Rearm.log` has a line for every press of the key, with the reason when Enhanced Mode does not use it.
 - Each switch waits a quarter of a second for a second tap (adjustable).
 - While a bow is being drawn, R lowers it, as in the normal game.
 
@@ -61,6 +65,7 @@ Not included: throwing weapons of other mods, unless they are made as bows or cr
 | bInstantOnlyInCombat | 0 | 1 = pressing R equips at once only in combat; out of combat a tap of R is the game's own (empty hands stay empty). Holding R still rearms at any time |
 | sHotkey | (empty) | the key the mod uses, by name (G, F5, Mouse4, GamepadLB, ...; the names are in the INI). Empty = the game's Ready Weapon key. With a key here, the Ready Weapon key works as in the normal game |
 | bEnhancedMode | 0 | 1 = Enhanced Mode (above) |
+| iSwitchMode | 0 | Enhanced Mode, what a tap switches through: 0 = by type (melee, ranged, magic), 1 = your last 5 sets, one after another |
 | fSheatheSeconds | 1.0 | Enhanced Mode: how long to hold the key to put the weapons away |
 | fDoubleTapSeconds | 0.25 | Enhanced Mode: how long a tap waits for a second one |
 | bFollowerWeapons | 0 | 1 = followers get a disarmed weapon back |
